@@ -69,6 +69,23 @@ jobs:
       - name: Run Swift tests
         run: swift test --build-system native --cache-path "$PWD/.build/cache" --config-path "$PWD/.build/config" --security-path "$PWD/.build/security"
 
+  ios:
+    name: iPhone simulator build
+    runs-on: macos-26-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Show Xcode and iOS Simulator SDK versions
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphonesimulator --show-sdk-version
+      - name: Build the iPhone companion
+        run: |
+          xcodebuild -project Mobile/OmuxMobile.xcodeproj -scheme OmuxMobile \
+            -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+
   android:
     name: Android APK build
     runs-on: ubuntu-24.04
@@ -86,12 +103,12 @@ jobs:
             Android/**/*.gradle
             Android/gradle.properties
             Android/gradle/wrapper/gradle-wrapper.properties
-      - name: Build APK
+      - name: Build APK and run unit tests
         shell: bash
         working-directory: Android
         run: |
           log=$(mktemp "$RUNNER_TEMP/omux-gradle.XXXXXX")
-          if ./gradlew :app:assembleDebug 2>&1 | tee "$log"; then
+          if ./gradlew :app:assembleDebug :app:testDebugUnitTest 2>&1 | tee "$log"; then
             exit 0
           fi
           if ! grep -Eq 'https://repo[.]maven[.]apache[.]org/.*Received status code 429 from server' "$log"; then
@@ -99,4 +116,4 @@ jobs:
           fi
           echo "Maven Central rate limited dependency downloads. Retrying once in 60 seconds."
           sleep 60
-          ./gradlew :app:assembleDebug
+          ./gradlew :app:assembleDebug :app:testDebugUnitTest

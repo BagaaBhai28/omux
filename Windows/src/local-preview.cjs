@@ -1,17 +1,25 @@
 const { randomUUID } = require('node:crypto');
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+const LOOPBACK_SHORTHAND = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]+)?(?:[/?#]|$)/i;
+const MAX_ADDRESS_LENGTH = 8192;
 const PAGE_PROTOCOLS = new Set(['http:', 'https:']);
 const REQUEST_PROTOCOLS = new Set(['http:', 'https:', 'ws:', 'wss:']);
 const BLOCKED = 'This preview can only open pages on this computer.';
 
 function loopbackURL(value, protocols = PAGE_PROTOCOLS) {
-  if (typeof value !== 'string' || value.length > 8192) return null;
+  if (typeof value !== 'string' || value.length > MAX_ADDRESS_LENGTH) return null;
   try {
     const url = new URL(value);
     if (protocols.has(url.protocol) && LOOPBACK_HOSTS.has(url.hostname) && !url.username && !url.password) return url;
   } catch { /* Incomplete address. */ }
   return null;
+}
+
+function submittedLoopbackURL(value) {
+  if (typeof value !== 'string' || value.length > MAX_ADDRESS_LENGTH) return null;
+  const address = value.trim();
+  return loopbackURL(LOOPBACK_SHORTHAND.test(address) ? 'http://' + address : address);
 }
 
 function allowedRequest({ url, resourceType }) {
@@ -146,8 +154,8 @@ function createLocalPreview({ window, session, WebContentsView }) {
   window.on('resize', position);
   return {
     open(value) {
-      const url = loopbackURL(value);
-      if (!url) throw new Error('Enter an HTTP or HTTPS address on localhost, 127.0.0.1, or [::1].');
+      const url = submittedLoopbackURL(value);
+      if (!url) throw new Error('Enter a local address such as localhost:3000 or https://localhost:8443.');
       load(url.href);
     },
     reload() { if (address) load(address); },
@@ -161,4 +169,4 @@ function createLocalPreview({ window, session, WebContentsView }) {
   };
 }
 
-module.exports = { allowedRequest, createLocalPreview, loopbackURL, previewBounds };
+module.exports = { allowedRequest, createLocalPreview, loopbackURL, previewBounds, submittedLoopbackURL };

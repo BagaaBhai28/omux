@@ -53,7 +53,7 @@ Hold **⌘** on its own to reveal shortcut hints on the title bar and Windows si
 
 The command palette searches app actions and open workspaces by name, description, or path. Use the arrow keys to select a result and Return to open it. The Windows sidebar menu offers search and compact rows alongside the grouped and attention views.
 
-On quit, omux saves the workspace layout and detaches from running shells. Reopen omux to reattach to those shells and see their recent output. Closing a terminal tab keeps it available through **File → Reopen Closed Terminal**. Use **File → End Terminal Session** to stop the active shell. Live sessions last until the shell exits or the Mac restarts. To start in a specific directory, launch with `open dist/omux.app --args --workspace "$PWD"`.
+On quit, omux saves the workspace layout and detaches from running shells. Live sessions last until the shell exits or the Mac restarts. See [Close, reopen, and end a terminal](#close-reopen-and-end-a-terminal) to try the difference between closing a tab and stopping its shell. To start in a specific directory, launch with `open dist/omux.app --args --workspace "$PWD"`.
 
 Open the Files panel on the right to browse the active workspace folder. Its menu creates files or folders, toggles hidden items, and reveals the workspace in Finder. Right-click a directory to create items inside it. Click a UTF-8 text file to edit it in omux. Other files can open in their macOS default apps. Use **Refresh Files** to pick up changes made in a shell or another app. In **Git Changes**, right-click a diff line to add a comment and use **Review History** to see saved notes from previous revisions. **GitHub Review** lets you edit those notes and publish them as a review-level comment through your signed-in GitHub CLI.
 
@@ -64,6 +64,19 @@ Drag an image from Finder onto a local terminal running Codex, or paste a copied
 Drag across terminal text to select it, then press **⌘C** to copy. Hold **Option** while dragging to send the drag to a terminal program that uses mouse input.
 
 The in-app browser uses WebKit, searches Google, and accepts local URLs such as `localhost:3000`. Use **Open in Google Chrome** to test the page in installed Chrome. The browser menu also offers **Inspect Page** and importing Netscape-format cookies for the current site into the active profile.
+
+### Close, reopen, and end a terminal
+
+1. Open a disposable workspace and choose **File → New Terminal Tab**. In the default macOS shell (zsh), set a temporary variable and print the shell’s process ID (PID).
+
+   ```sh
+   omux_walkthrough=still-here
+   printf 'PID %s, marker %s\n' "$$" "$omux_walkthrough"
+   ```
+
+2. Choose **File → Close Tab**, then **File → Reopen Closed Terminal**. Run the `printf` line again. The same PID and `still-here` marker show that the shell kept running while its tab was closed.
+3. With that terminal open, press **⌘Q** and relaunch the same Omux app from Finder or the Dock. Find the restored tab and run the `printf` line again. The recent output, PID, and marker should all be present.
+4. Choose **File → End Terminal Session**. In a separate terminal, run `ps -p 12345 -o pid=,comm=`, replacing `12345` with the original PID. An empty result confirms that the shell exited.
 
 ### Native windows and remote workspaces
 
@@ -88,7 +101,7 @@ Use `omuxctl browser list` to find tab IDs. Local web apps can be tested with th
 
 `omuxctl hook-config <codex|claude>` prints lifecycle hook settings. `omuxctl hook-install <codex|claude> <settings.json>` merges the hooks into the JSON file you choose. **Notifications → Agent Inbox** supports resuming Codex, Claude Code, OpenCode, Pi, and Amp sessions by ID.
 
-**Settings → Terminal → Import Profile** accepts Apple Terminal profiles, Ghostty configuration, and iTerm2 color presets. Omux imports supported ANSI colors, terminal text, background, cursor and selection colors, and available fixed-width fonts. **Settings → Shortcuts** supports remapping and two-step chords such as `ctrl+b, d` for the listed actions. [Ghostty configuration](https://ghostty.org/docs/config/reference/)
+**Settings → Terminal → Import Profile** accepts Apple Terminal profiles, Ghostty configuration, and iTerm2 color presets. Omux imports supported ANSI colors, terminal text, background, cursor and selection colors, and available fixed-width fonts. See the [Terminal Appearance Import Walkthrough](terminal-appearance-import.md) for step-by-step instructions. **Settings → Shortcuts** supports remapping and two-step chords such as `ctrl+b, d` for the listed actions. [Ghostty configuration](https://ghostty.org/docs/config/reference/)
 
 ## Browser sign-in
 

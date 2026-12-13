@@ -26,8 +26,17 @@ jobs:
         include:
           - language: swift
             runner: macos-26-intel
+            build-mode: manual
           - language: java-kotlin
             runner: ubuntu-24.04
+            build-mode: manual
+          - language: javascript-typescript
+            runner: ubuntu-24.04
+            build-mode: none
+            config: |
+              paths:
+                - Windows/src
+                - supabase/functions/omux-push
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -45,7 +54,8 @@ jobs:
       - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4
         with:
           languages: ${{ matrix.language }}
-          build-mode: manual
+          build-mode: ${{ matrix.build-mode }}
+          config: ${{ matrix.config }}
       - name: Build Swift
         if: matrix.language == 'swift'
         run: swift build --build-system native

@@ -219,7 +219,7 @@ test('a WSL terminal starts ConPTY at the latest pane size and keeps the fallbac
   await shutdown;
 });
 
-test('restores layout after saving and drops runtime metadata and malformed files', t => {
+test('recovers the previous project and layout from a truncated primary file', t => {
   const dir = temporary(t);
   const file = path.join(dir, 'workspace.json');
   const workspace = freshWorkspace(dir);
@@ -229,21 +229,70 @@ test('restores layout after saving and drops runtime metadata and malformed file
   tab.tree = { axis: 'rows', ratio: 0.6, first, second };
   tab.active = second.id;
   const clean = validateWorkspace(workspace, dir);
-  saveWorkspace(file, clean);
-  assert.deepEqual(loadWorkspace(file), clean);
+  saveWorkspace(file, workspace);
+  assert.deepEqual(loadWorkspace(file), { workspace: clean, recovery: null });
   assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /private terminal output|pid/);
-  clean.tabs[0].tree.ratio = 0.55;
-  saveWorkspace(file, clean);
-  assert.equal(loadWorkspace(file).tabs[0].tree.ratio, 0.55);
-  assert.deepEqual(fs.readdirSync(dir), ['workspace.json']);
+  const anotherTab = freshWorkspace(dir).tabs[0];
+  workspace.tabs.unshift(anotherTab);
+  const previous = saveWorkspace(file, workspace);
+  const next = saveWorkspace(file, freshWorkspace(path.join(dir, 'Next project')));
+  assert.deepEqual(loadWorkspace(file), { workspace: next, recovery: null });
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['workspace.json', 'workspace.json.bak']);
+  assert.doesNotMatch(fs.readFileSync(`${file}.bak`, 'utf8'), /private terminal output|pid/);
   fs.writeFileSync(file, '{ malformed');
-  const recovered = loadWorkspace(file);
-  assert.equal(recovered.folder, null);
-  assert.equal(recovered.tabs[0].tree.profile, 'powershell');
+  assert.deepEqual(loadWorkspace(file), { workspace: previous, recovery: 'backup' });
+  saveWorkspace(file, previous);
+  assert.deepEqual(loadWorkspace(file), { workspace: previous, recovery: null });
+  assert.deepEqual(JSON.parse(fs.readFileSync(`${file}.bak`, 'utf8')), previous);
 });
 
-test('workspace IPC rejects other windows and frames and preserves state when the picker is cancelled', async t => {
+test('rejects invalid or oversized backups and distinguishes a damaged layout from first launch', t => {
+  const file = path.join(temporary(t), 'workspace.json');
+  const first = loadWorkspace(file);
+  assert.equal(first.recovery, null);
+  assert.equal(first.workspace.folder, null);
+  fs.writeFileSync(file, '{');
+  const json = JSON.stringify(freshWorkspace(path.dirname(file)));
+  for (const contents of ['{"version":1,"tabs":[]}', json.padEnd(64 * 1024 + 1)]) {
+    fs.writeFileSync(`${file}.bak`, contents);
+    const damaged = loadWorkspace(file);
+    assert.equal(damaged.recovery, 'fresh');
+    assert.equal(damaged.workspace.folder, null);
+    assert.equal(damaged.workspace.tabs[0].tree.profile, 'powershell');
+  }
+});
+
+test('a failed primary replacement leaves first launch clean and retains the last good layout', t => {
   const dir = temporary(t);
+  const file = path.join(dir, 'workspace.json');
+  const first = freshWorkspace(dir);
+  const next = freshWorkspace(path.join(dir, 'Next project'));
+  const renameSync = fs.renameSync;
+  let blockPrimary = true;
+  t.mock.method(fs, 'renameSync', (source, destination) => {
+    if (blockPrimary && destination === file) throw new Error('Replacement failed.');
+    return renameSync(source, destination);
+  });
+  assert.throws(() => saveWorkspace(file, first), /Replacement failed/);
+  assert.equal(loadWorkspace(file).recovery, null);
+  assert.deepEqual(fs.readdirSync(dir), []);
+  blockPrimary = false;
+  saveWorkspace(file, first);
+  blockPrimary = true;
+  assert.throws(() => saveWorkspace(file, next), /Replacement failed/);
+  assert.deepEqual(loadWorkspace(file), { workspace: first, recovery: null });
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['workspace.json', 'workspace.json.bak']);
+  fs.writeFileSync(file, '{');
+  assert.deepEqual(loadWorkspace(file), { workspace: first, recovery: 'backup' });
+});
+
+test('workspace IPC reports recovery, rejects other windows and frames, and preserves a cancelled selection', async t => {
+  const dir = temporary(t);
+  const file = path.join(dir, 'workspace-v1.json');
+  const previous = freshWorkspace(path.join(dir, 'Previous project'));
+  saveWorkspace(file, previous);
+  saveWorkspace(file, freshWorkspace());
+  fs.writeFileSync(file, '{');
   const handlers = new Map();
   const window = new EventEmitter();
   const frame = { url: APP_URL };
@@ -267,11 +316,13 @@ test('workspace IPC rejects other windows and frames and preserves state when th
   openPreview(event, 'http://localhost:3000');
   assert.equal(previewAddress, 'http://localhost:3000');
   const original = read(event);
+  assert.deepEqual(original, { ...previous, recovery: 'backup' });
   assert.equal(await handlers.get('workspace:open')(event), null);
   assert.deepEqual(read(event), original);
   pickerResult = { canceled: false, filePaths: [dir] };
   assert.equal((await handlers.get('workspace:open')(event)).folder, dir);
-  assert.equal(loadWorkspace(path.join(dir, 'workspace-v1.json')).folder, dir);
+  assert.deepEqual(loadWorkspace(file), { workspace: read(event), recovery: null });
+  assert.equal(read(event).recovery, undefined);
   await stop();
   assert.throws(() => handlers.get('terminal:start')(event, {}), /workspace is closing/);
   assert.equal(await handlers.get('workspace:open')(event), null);

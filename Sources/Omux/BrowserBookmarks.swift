@@ -50,14 +50,25 @@ struct BrowserBookmarksView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 7) {
                         ForEach(items) { bookmark in
-                            Button {
-                                model.openBrowserURL(bookmark.url)
-                                dismiss()
-                            } label: {
-                                Label(bookmark.title, systemImage: "bookmark").lineLimit(1)
+                            HStack(spacing: 8) {
+                                Button {
+                                    model.openBrowserURL(bookmark.url)
+                                    dismiss()
+                                } label: {
+                                    Label(bookmark.title, systemImage: "bookmark").lineLimit(1)
+                                }
+                                .buttonStyle(.link)
+                                .help(bookmark.url.absoluteString)
+
+                                Spacer(minLength: 0)
+
+                                Button("Remove", role: .destructive) {
+                                    model.services.removeBookmark(bookmark.id)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .accessibilityLabel("Remove \(bookmark.title), \(bookmark.url.absoluteString)")
                             }
-                            .buttonStyle(.link)
-                            .help(bookmark.url.absoluteString)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)

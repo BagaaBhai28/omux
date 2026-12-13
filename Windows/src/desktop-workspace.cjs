@@ -1,13 +1,13 @@
 const path = require('node:path');
 const { APP_URL } = require('./assets.cjs');
-const { freshWorkspace, validateWorkspace, loadWorkspace, saveWorkspace } = require('./workspace.cjs');
+const { freshWorkspace, loadWorkspace, saveWorkspace } = require('./workspace.cjs');
 const { isDirectory, terminalSessions } = require('./terminal.cjs');
 
 function attachWorkspace({ ipcMain, dialog, window, userData, preview }) {
   const owner = window.webContents;
   const terminals = terminalSessions(owner);
   const file = path.join(userData, 'workspace-v1.json');
-  let workspace = loadWorkspace(file);
+  let { workspace, recovery } = loadWorkspace(file);
   let choosingFolder = false;
   let stopping = false;
   function stop() {
@@ -20,12 +20,10 @@ function attachWorkspace({ ipcMain, dialog, window, userData, preview }) {
     'preview:reload': () => { if (!stopping) preview.reload(); },
     'preview:close': () => preview.close(),
     'preview:bounds': rect => { if (!stopping) preview.setBounds(rect); },
-    'workspace:read': () => workspace,
+    'workspace:read': () => recovery ? { ...workspace, recovery } : workspace,
     'workspace:save': data => {
       if (data?.folder !== workspace.folder) return;
-      const saved = validateWorkspace(data, workspace.folder);
-      saveWorkspace(file, saved);
-      workspace = saved;
+      workspace = saveWorkspace(file, data);
     },
     'workspace:open': async () => {
       if (choosingFolder || stopping) return null;
@@ -46,10 +44,10 @@ function attachWorkspace({ ipcMain, dialog, window, userData, preview }) {
           });
           if (choice.response !== 1 || stopping || owner.isDestroyed()) return null;
         }
-        const next = freshWorkspace(folder);
-        saveWorkspace(file, next);
+        const next = saveWorkspace(file, freshWorkspace(folder));
         terminals.closeAll();
         workspace = next;
+        recovery = null;
         return workspace;
       } finally {
         choosingFolder = false;

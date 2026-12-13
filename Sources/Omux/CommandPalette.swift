@@ -44,6 +44,7 @@ struct CommandPaletteView: View {
             command("New Browser Tab", shortcuts.label(for: .newBrowserTab), icon: "globe") { model.addTab(.browser, to: pane, workspace: workspace) },
             command("New Private Browser Tab", nil, icon: "lock") { model.addTab(.privateBrowser, to: pane, workspace: workspace) },
             command("Browser Profiles", nil, icon: "person.crop.circle") { model.showsBrowserProfiles = true },
+            command("Browser Bookmarks", nil, icon: "bookmark") { model.showsBookmarks = true },
             command("Split Left", shortcuts.label(for: .splitLeft), icon: "rectangle.split.2x1") { model.split(.left, pane: pane, workspace: workspace) },
             command("Split Up", shortcuts.label(for: .splitUp), icon: "rectangle.split.1x2") { model.split(.up, pane: pane, workspace: workspace) },
             command("Split Right", shortcuts.label(for: .splitRight), icon: "rectangle.split.2x1") { model.split(.right, pane: pane, workspace: workspace) },

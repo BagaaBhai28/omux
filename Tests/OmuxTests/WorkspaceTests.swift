@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import OmuxSessions
 import Testing
@@ -252,6 +253,40 @@ private func waitForScreen(_ hub: SessionHub, _ id: UUID, containing marker: Str
     #expect(blocks.first?.kind == .header(level: 1))
     #expect(blocks.dropFirst().first?.listMarker == "•")
     #expect(blocks.last?.kind == .codeBlock(languageHint: "swift"))
+}
+
+@MainActor
+@Test func markdownKeepsTableRowsColumnsAndInlineFormatting() async throws {
+    let blocks = await MarkdownPreview.parse("""
+        | Platform | Status |
+        | --- | ---: |
+        | **macOS** Preview | [Ready](https://example.com) |
+        | | Waiting |
+
+        Following paragraph.
+
+        | Other table |
+        | --- |
+        | Another row |
+        """)
+    #expect(blocks.count == 3)
+    let table = try #require(blocks.first)
+    guard case .table(let columns) = table.kind else {
+        Issue.record("Expected a Markdown table block")
+        return
+    }
+    #expect(columns.map(\.alignment) == [.left, .right])
+    #expect(table.tableRows.map(\.isHeader) == [true, false, false])
+    #expect(table.tableRows.map { $0.cells.map { String($0.characters) } } == [
+        ["Platform", "Status"], ["macOS Preview", "Ready"], ["", "Waiting"],
+    ])
+    let row = try #require(table.tableRows.dropFirst().first)
+    let platform = try #require(row.cells.first)
+    let status = try #require(row.cells.dropFirst().first)
+    #expect(platform.runs.contains { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true })
+    #expect(status.link?.absoluteString == "https://example.com")
+    #expect(blocks.dropFirst().first.map { String($0.content.characters) } == "Following paragraph.")
+    #expect(blocks.last?.tableRows.map { $0.cells.map { String($0.characters) } } == [["Other table"], ["Another row"]])
 }
 
 @MainActor
@@ -545,6 +580,69 @@ private func waitForScreen(_ hub: SessionHub, _ id: UUID, containing marker: Str
     #expect(reopened.persistence?.shellPID == pid)
     try secondHub.send(Data("confirmed\r".utf8), to: reopened.id)
     #expect(await waitForScreen(secondHub, reopened.id, containing: "OMUX_AFTER_REOPEN=confirmed"))
+}
+
+@MainActor
+@Test func closeReopenQuitAndEndKeepTheShellUntilExplicitStop() async throws {
+    let folder = FileManager.default.temporaryDirectory
+        .appending(path: "omux-lifecycle-\(UUID().uuidString)", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let suite = "OmuxTerminalLifecycle-\(UUID().uuidString)"
+    let preferences = try #require(UserDefaults(suiteName: suite))
+    defer { preferences.removePersistentDomain(forName: suite) }
+    let windowID = UUID()
+    let helper = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent().appending(path: ".build/debug/omux-pty")
+    let model = AppModel(services: WorkspaceServices(preferences: preferences, terminalHelper: helper),
+                         windowID: windowID, directory: folder)
+    defer { model.activeTerminal?.close() }
+    let terminal = try #require(model.activeTerminal)
+    let host = try #require(terminal.persistence, "The walkthrough needs the built Omux PTY helper.")
+    defer { host.stop() }
+    let id = terminal.id
+    let workspace = model.active
+    let pane = workspace.focusedPane
+    let terminalTab = pane.active
+    model.addTab(.browser, to: pane, workspace: workspace)
+    model.select(terminalTab, in: pane, workspace: workspace)
+
+    try model.sessions.send(Data("omux_walkthrough=still-here; printf '\\nOMUX_LIFECYCLE_READY\\n'\r".utf8), to: id)
+    try #require(await waitForScreen(model.sessions, id, containing: "OMUX_LIFECYCLE_READY"))
+    let pid = try #require(host.shellPID)
+
+    model.closeActiveTab()
+    #expect(model.closedTerminals.map(\.id) == [id])
+    #expect(model.sessions.sessions.isEmpty)
+    #expect(Darwin.kill(pid, 0) == 0)
+
+    model.reopenClosedTerminal()
+    try #require(model.activeTerminal?.id == id)
+    try model.sessions.send(Data("printf '\\nPID %s, marker %s\\n' \"$$\" \"$omux_walkthrough\"\r".utf8), to: id)
+    let marker = "PID \(pid), marker still-here"
+    try #require(await waitForScreen(model.sessions, id, containing: marker), "Reopening should keep the shell and its variable.")
+
+    model.shutdown()
+    #expect(model.sessions.sessions.isEmpty)
+    let restored = AppModel(services: WorkspaceServices(preferences: preferences, terminalHelper: helper), windowID: windowID)
+    defer {
+        restored.activeTerminal?.close()
+        restored.shutdown()
+    }
+    try #require(restored.activeTerminal?.id == id)
+    #expect(restored.active.id == workspace.id)
+    try #require(await waitForScreen(restored.sessions, id, containing: marker), "Relaunching should restore the output.")
+    try restored.sessions.send(Data("printf '\\nRestored PID %s, marker %s\\n' \"$$\" \"$omux_walkthrough\"\r".utf8), to: id)
+    try #require(await waitForScreen(restored.sessions, id, containing: "Restored \(marker)"), "The restored shell should still accept input.")
+
+    restored.endActiveTerminal()
+    #expect(restored.sessions.sessions.isEmpty)
+    #expect(restored.closedTerminals.isEmpty)
+    for _ in 0..<180 {
+        if Darwin.kill(pid, 0) == -1, errno == ESRCH { return }
+        try await Task.sleep(for: .milliseconds(30))
+    }
+    Issue.record("End Terminal Session did not stop the disposable shell.")
 }
 
 @MainActor

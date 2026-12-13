@@ -3,6 +3,7 @@
 (() => {
   const byId = id => document.getElementById(id);
   const status = byId('status');
+  const recoveryNotice = byId('workspace-recovery');
   const api = window.omux;
   if (api?.platform !== 'win32' || !api.electronVersion || !api.workspace || !api.terminal ||
       typeof window.Terminal !== 'function' || typeof window.FitAddon?.FitAddon !== 'function') {
@@ -338,6 +339,7 @@
       if (!next) return;
       for (const pane of panes.values()) disposePane(pane.model);
       workspace = next;
+      recoveryNotice.hidden = true;
       status.classList.remove('error');
       status.textContent = 'Desktop preview ready.';
       render();
@@ -371,8 +373,14 @@
     if (!event.repeat) action();
   }, true);
 
-  api.workspace.load().then(data => {
+  api.workspace.load().then(({ recovery, ...data }) => {
     workspace = data;
+    if (recovery) {
+      recoveryNotice.textContent = recovery === 'backup'
+        ? 'Recovered the previous workspace layout.'
+        : 'The saved workspace layout could not be read. Opened a fresh workspace.';
+      recoveryNotice.hidden = false;
+    }
     byId('open-folder').disabled = false;
     render();
     void refreshWSLProfiles();
