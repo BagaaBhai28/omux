@@ -6,6 +6,48 @@ import Testing
 
 @MainActor
 @Suite struct MacTerminalConnectionTests {
+    @Test func snapshotShowsCommandOutputOnlyInTheTargetTerminal() async throws {
+        let hub = SessionHub()
+        let target = try MacTerminalConnectionFixture(hub: hub)
+        defer { target.close() }
+        let other = try MacTerminalConnectionFixture(hub: hub)
+        defer { other.close() }
+        let client = RemoteTerminalClient()
+        defer { client.disconnect() }
+
+        let invitation = try await target.start()
+        _ = try await pair(client, to: invitation, on: target.host)
+        let sessions = try await runStep("List both disposable terminals") { try await client.sessions() }
+        try #require(sessions.count == 2 && Set(sessions.map(\.id)) == [target.shell.id, other.shell.id])
+
+        let marker = "OMUX_SNAPSHOT_\(UUID().uuidString)"
+        let targetStart = try await target.snapshot(from: client, step: "Read the target terminal's initial snapshot") {
+            $0.hasPrefix("OMUX_READY:")
+        }
+        let otherStart = try await other.snapshot(from: client, step: "Read the other terminal's initial snapshot") {
+            $0.hasPrefix("OMUX_READY:")
+        }
+        try #require(!targetStart.contains(marker) && !otherStart.contains(marker))
+
+        let command = "omux_count=$((omux_count + 1)); printf '\\n%s\\n' '\(marker)'"
+        let checkpoint = #"printf '\nOMUX_SNAPSHOT_COUNT:%s\n' "$omux_count""#
+        try await target.send(command, using: client, step: "Send the marker command to the target terminal")
+        // Queue a checkpoint behind the marker command so snapshots account for all preceding input.
+        try await target.send(checkpoint, using: client, step: "Queue the target terminal's checkpoint")
+        let targetResult = try await target.snapshot(from: client, step: "Read the target terminal's command result") {
+            $0.hasPrefix("OMUX_SNAPSHOT_COUNT:")
+        }
+        #expect(targetResult.filter { $0 == marker } == [marker])
+        #expect(targetResult.contains("OMUX_SNAPSHOT_COUNT:1"))
+
+        try await other.send(checkpoint, using: client, step: "Queue the other terminal's checkpoint")
+        let otherResult = try await other.snapshot(from: client, step: "Check the other terminal for misrouted input") {
+            $0.hasPrefix("OMUX_SNAPSHOT_COUNT:")
+        }
+        #expect(!otherResult.contains(marker))
+        #expect(otherResult.contains("OMUX_SNAPSHOT_COUNT:0"))
+    }
+
     @Test func mobileScreenIncludesHistoryWhenRequested() async throws {
         let fixture = try MacTerminalConnectionFixture()
         let client = RemoteTerminalClient()
@@ -140,11 +182,10 @@ struct MacTerminalConnectionFixture {
     let host: RemoteSessionHost
     let shell: TerminalSession
 
-    init() throws {
+    init(hub: SessionHub = SessionHub()) throws {
         directory = FileManager.default.temporaryDirectory
             .appending(path: "omux-terminal-\(UUID())", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
-        let hub = SessionHub()
         host = RemoteSessionHost(hub: hub)
         // An interactive POSIX shell with a clean startup and no echoed input.
         let script = #"""
