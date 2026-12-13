@@ -2,6 +2,7 @@ import Foundation
 import Testing
 @testable import Omux
 
+@MainActor
 @Test func workspaceSidebarSearchSubmitsTheFirstDisplayedMatch() throws {
     let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
