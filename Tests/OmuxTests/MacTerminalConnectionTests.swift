@@ -248,7 +248,15 @@ struct MacTerminalConnectionFixture {
 
     func close() {
         host.stop()
+        let pid = shell.processID
         shell.close()
+        // SwiftTerm cancels its process monitor on close, so the fixture reaps its own child.
+        if let pid, Darwin.waitpid(pid, nil, WNOHANG) == 0 {
+            Darwin.kill(pid, SIGKILL)
+            DispatchQueue.global().async {
+                while Darwin.waitpid(pid, nil, 0) == -1, errno == EINTR { }
+            }
+        }
         do { try FileManager.default.removeItem(at: directory) }
         catch { Issue.record("Could not remove the disposable terminal directory: \(error.localizedDescription)") }
     }
