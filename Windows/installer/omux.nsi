@@ -132,26 +132,27 @@ Section "Install Omux"
   IfErrors cancel
 
   stage:
-    StrCpy $FailureExit 12
+    StrCpy $FailureExit 20
     StrCpy $FailureMessage "Setup could not stage the Omux files. No installed files were replaced."
     ClearErrors
     CreateDirectory "$InstallParent"
     IfErrors failed
-    GetTempFileName $0 "$InstallParent"
-    IfErrors failed
-    ${GetFileName} "$0" $1
-    StrCpy $Transaction "$InstallParent\Omux.setup-$1"
-    System::Call 'kernel32::CreateDirectoryW(w "$Transaction", p 0) i.r2'
-    Delete "$0"
-    ${If} $2 = 0
+    StrCpy $FailureExit 21
+    System::Call 'kernel32::GetCurrentProcessId() i.r0'
+    StrCpy $Transaction "$InstallParent\Omux.setup-$0"
+    System::Call 'kernel32::CreateDirectoryW(w "$Transaction", p 0) i.r1'
+    ${If} $1 = 0
       StrCpy $Transaction ""
       Goto failed
     ${EndIf}
+    StrCpy $FailureExit 22
     ClearErrors
     SetOutPath "$Transaction\new"
     IfErrors failed
+    StrCpy $FailureExit 23
     File /r "${PAYLOAD_FILES}"
     IfErrors failed
+    StrCpy $FailureExit 24
     WriteUninstaller "$Transaction\new\Uninstall Omux.exe"
     IfErrors failed
     SetOutPath "$InstallParent"
