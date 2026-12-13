@@ -85,6 +85,15 @@ pass. The artifact includes the checksum and a verification record with the
 runner OS and commit. Run the same installer test from a disposable Windows
 account with `pwsh -File ./scripts/test-installer.ps1` after packaging.
 
+CI also builds an installer from a pinned earlier revision and gives it a
+distinct test version. The installer suite verifies its checksum, creates a
+split workspace in that build, and upgrades it in the same directory with the
+app closed. It checks that the saved layout survives, the Start menu shortcut
+and uninstall registration point to the candidate, and uninstall preserves
+the workspace. It also deliberately checks for a stale version to verify
+that a registration failure identifies its stage and cleans up the disposable
+install. Both versions and their checksums appear in the verification record.
+
 For the [clean Windows 11 check](https://github.com/Omnix-hq/omux/issues/56),
 use a fresh x64 VM and a standard user. Install the artifact, launch from
 Start, open a folder containing spaces and Unicode, and run independent
