@@ -43,13 +43,13 @@ struct GitDiffView: View {
         (try? JSONDecoder().decode([Note].self, from: storedNotes)) ?? []
     }
 
-    private enum Scope: String, CaseIterable, Identifiable, Sendable {
+    enum Scope: String, CaseIterable, Identifiable, Sendable {
         case unstaged = "Unstaged"
         case staged = "Staged"
         var id: Self { self }
     }
 
-    private struct Diff: Sendable {
+    struct Diff: Sendable {
         let text: String
         let truncated: Bool
     }
@@ -254,7 +254,7 @@ struct GitDiffView: View {
     }
 
     @concurrent
-    private static func load(folder: URL, file: URL?, scope: Scope) async -> Result<Diff, any Error> {
+    static func load(folder: URL, file: URL?, scope: Scope) async -> Result<Diff, any Error> {
         let process = Process()
         let output = Pipe()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
