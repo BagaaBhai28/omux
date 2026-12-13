@@ -146,8 +146,7 @@ private final class WorkspacePreviewServer {
 private func requirePreview(_ text: String, in browser: BrowserSession) async throws {
     var body: String?
     let finished = try await waitForWorkspacePreview {
-        if browser.error != nil { return true }
-        guard !browser.isLoading, browser.view.url != nil else { return false }
+        guard !browser.isLoading, browser.error == nil, browser.view.url != nil else { return false }
         body = (try? await browser.view.evaluateJavaScript("document.body?.textContent.trim() ?? ''")) as? String
         return body == text
     }
