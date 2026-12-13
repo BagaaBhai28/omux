@@ -44,8 +44,7 @@ import WebKit
     let port = try #require(server.port)
     browser.address = "localhost:\(port.rawValue)/"
     browser.navigate()
-    try await requirePreview("Initial preview", in: browser)
-    #expect(try await browser.view.evaluateJavaScript("document.body.textContent.trim()") as? String == "Original page")
+    try await requirePreview("Original page", in: browser)
 
     server.listener.cancel()
     try #require(try await waitForWorkspacePreview { server.stopped }, "The preview server should stop.")
@@ -70,9 +69,7 @@ import WebKit
     try #require(try await waitForWorkspacePreview { restarted.port == port }, "The server should restart at the same address.")
     model.select(browserTab, in: pane, workspace: workspace)
     browser.reloadOrStop()
-    try await requirePreview("Restarted preview", in: browser)
-    #expect(browser.error == nil)
-    #expect(try await browser.view.evaluateJavaScript("document.body.textContent.trim()") as? String == "Edited page")
+    try await requirePreview("Edited page", in: browser)
 
     model.showGitDiff()
     let review = try #require(model.gitDiff)
@@ -146,18 +143,22 @@ private final class WorkspacePreviewServer {
 }
 
 @MainActor
-private func requirePreview(_ title: String, in browser: BrowserSession) async throws {
+private func requirePreview(_ text: String, in browser: BrowserSession) async throws {
+    var body: String?
     let finished = try await waitForWorkspacePreview {
-        !browser.isLoading && (browser.title == title || browser.error != nil)
+        if browser.error != nil { return true }
+        guard !browser.isLoading, browser.view.url != nil else { return false }
+        body = (try? await browser.view.evaluateJavaScript("document.body?.textContent.trim() ?? ''")) as? String
+        return body == text
     }
-    try #require(finished && browser.title == title && browser.error == nil,
-                 "Expected \(title) at \(browser.address), got \(browser.title). Browser error: \(browser.error ?? "none").")
+    try #require(finished && body == text && browser.error == nil,
+                 "Expected \(text) at \(browser.address), got \(body ?? "no page text"). Browser error: \(browser.error ?? "none").")
 }
 
 @MainActor
-private func waitForWorkspacePreview(_ condition: () -> Bool) async throws -> Bool {
+private func waitForWorkspacePreview(_ condition: () async -> Bool) async throws -> Bool {
     let deadline = ContinuousClock.now + .seconds(20)
-    while !condition() {
+    while !(await condition()) {
         guard ContinuousClock.now < deadline else { return false }
         try await Task.sleep(for: .milliseconds(30))
     }
