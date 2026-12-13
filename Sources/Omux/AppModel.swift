@@ -85,6 +85,7 @@ final class AppModel {
     var workspaceTemplates: [String: SavedWorkspace] { services.workspaceTemplates }
     private(set) var selectedWorkspaceID: UUID?
     var windowsVisible = true { didSet { scheduleLayoutSave() } }
+    private(set) var sidebarSearchRequest = 0
     var collapsedGroups: Set<String> = [] { didSet { scheduleLayoutSave() } }
     var pinnedGroups: Set<String> = [] { didSet { scheduleLayoutSave() } }
     var filesVisible = false { didSet { scheduleLayoutSave() } }
@@ -594,6 +595,11 @@ final class AppModel {
     func showCommandPalette(searchingTerminals: Bool = false) {
         searchesTerminals = searchingTerminals
         showsCommandPalette = true
+    }
+
+    func showSidebarSearch() {
+        if !windowsVisible { windowsVisible = true }
+        sidebarSearchRequest += 1
     }
 
     func findInActiveTab() {

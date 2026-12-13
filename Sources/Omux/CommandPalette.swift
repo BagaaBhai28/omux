@@ -54,6 +54,7 @@ struct CommandPaletteView: View {
             command(model.windowsVisible ? "Hide Windows Sidebar" : "Show Windows Sidebar", shortcuts.label(for: .toggleWindows), icon: "sidebar.left") {
                 model.windowsVisible.toggle()
             },
+            command("Search Workspaces in Sidebar", nil, icon: "magnifyingglass", action: model.showSidebarSearch),
             command(model.filesVisible ? "Hide Files" : "Show Files", shortcuts.label(for: .toggleFiles), icon: "sidebar.right") {
                 model.filesVisible.toggle()
             },

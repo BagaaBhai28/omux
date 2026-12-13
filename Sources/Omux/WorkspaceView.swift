@@ -103,6 +103,7 @@ struct WorkspaceView: View {
     @ViewState private var pendingCommand: (() -> Void)?
     @ViewState private var sidebarSearch = ""
     @ViewState private var showsSidebarSearch = false
+    @FocusState private var sidebarSearchFocused: Bool
     @ViewState private var sidebarDetails: Workspace?
     @AppStorage("WorkspaceSidebarCompactRows") private var compactSidebar = false
     @AppStorage(WorkspaceShortcuts.defaultsKey) private var storedShortcuts = ""
@@ -256,6 +257,10 @@ struct WorkspaceView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             model.active.refresh()
         }
+        .onChange(of: model.sidebarSearchRequest) {
+            if showsSidebarSearch { sidebarSearchFocused = true }
+            showsSidebarSearch = true
+        }
         .onChange(of: workspace.tmuxMirror != nil) { _, _ in model.scheduleLayoutSave() }
         .task(id: workspace.id) {
             while !Task.isCancelled {
@@ -348,6 +353,8 @@ struct WorkspaceView: View {
         let groupOrder = unpinnedWorkspaces.map { model.sidebarMode == .groups ? $0.element.group : "" }.reduce(into: [String]()) { names, group in
             if !names.contains(group) { names.append(group) }
         }
+        let orderedGroups = groupOrder.filter { model.pinnedGroups.contains($0) }
+            + groupOrder.filter { !model.pinnedGroups.contains($0) }
         return VStack(spacing: 0) {
             HStack {
                 Text("Windows").font(.system(size: 13, weight: .semibold)).accessibilityAddTraits(.isHeader)
@@ -358,8 +365,8 @@ struct WorkspaceView: View {
                     }
                     Toggle("Compact Rows", isOn: $compactSidebar)
                     Button(showsSidebarSearch ? "Hide Search" : "Search Workspaces") {
-                        showsSidebarSearch.toggle()
-                        if !showsSidebarSearch { sidebarSearch = "" }
+                        if showsSidebarSearch { closeSidebarSearch() }
+                        else { model.showSidebarSearch() }
                     }
                 } label: {
                     Image(systemName: "line.3.horizontal.decrease").accessibilityLabel("Sidebar View")
@@ -371,6 +378,15 @@ struct WorkspaceView: View {
             .frame(height: 36)
             if showsSidebarSearch {
                 TextField("Filter workspaces", text: $sidebarSearch)
+                    .focused($sidebarSearchFocused)
+                    .onAppear { sidebarSearchFocused = true }
+                    .onExitCommand { closeSidebarSearch() }
+                    .onSubmit {
+                        guard !query.isEmpty else { return }
+                        let firstMatch = pinnedWorkspaces.first?.element
+                            ?? orderedGroups.first.flatMap { groups[$0]?.first?.element }
+                        if let firstMatch { closeSidebarSearch(selecting: firstMatch) }
+                    }
                     .padding(.horizontal, 10).padding(.bottom, 8)
             }
 
@@ -395,8 +411,7 @@ struct WorkspaceView: View {
                             }
                             if !unpinnedWorkspaces.isEmpty { Divider().padding(.vertical, 4) }
                         }
-                        let pinned = groupOrder.filter { model.pinnedGroups.contains($0) }
-                        ForEach(pinned + groupOrder.filter { !model.pinnedGroups.contains($0) }, id: \.self) { group in
+                        ForEach(orderedGroups, id: \.self) { group in
                             if !group.isEmpty {
                                 workspaceGroupButton(group)
                             }
@@ -417,6 +432,20 @@ struct WorkspaceView: View {
             }
         }
         .background(Palette.sidebar)
+    }
+
+    private func closeSidebarSearch(selecting workspace: Workspace? = nil) {
+        sidebarSearchFocused = false
+        showsSidebarSearch = false
+        sidebarSearch = ""
+        if let workspace {
+            model.select(workspace)
+        } else if model.activeBrowser != nil {
+            model.focusBrowserAddress()
+        } else {
+            let active = model.active
+            model.focus(active.focusedPane, in: active, requestResponder: true)
+        }
     }
 
     private func workspaceGroupButton(_ group: String) -> some View {
