@@ -33,7 +33,9 @@ remove it. Workspace metadata stays under `%APPDATA%\Omux`.
 4. Click a pane to focus it. Drag the divider or focus it and use the arrow keys
   to resize. Use `Ctrl+C` to interrupt the active command and `Ctrl+V` to paste.
 5. An exited pane keeps its output visible. Use **Restart Shell** to open a fresh
-  shell. If a saved project folder is missing, use **Open Folder…** to recover.
+  shell. If a saved project folder is missing, use **Open Folder…** and choose
+  its new or restored location. Omux opens fresh shells in your saved tabs and
+  splits using their original shell profiles.
 
 WSL profiles appear after Omux checks for installed distributions. To set one
 up, follow Microsoft's [WSL installation guide](https://learn.microsoft.com/en-us/windows/wsl/install),

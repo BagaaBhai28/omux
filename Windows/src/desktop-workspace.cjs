@@ -8,6 +8,7 @@ function attachWorkspace({ ipcMain, dialog, window, userData, preview }) {
   const terminals = terminalSessions(owner);
   const file = path.join(userData, 'workspace-v1.json');
   let { workspace, recovery } = loadWorkspace(file);
+  let needsProjectLocation = workspace.folder !== null && !isDirectory(workspace.folder);
   let choosingFolder = false;
   let stopping = false;
   function stop() {
@@ -29,13 +30,17 @@ function attachWorkspace({ ipcMain, dialog, window, userData, preview }) {
       if (choosingFolder || stopping) return null;
       choosingFolder = true;
       try {
-        const options = { title: 'Open Project Folder', properties: ['openDirectory'] };
-        if (workspace.folder && isDirectory(workspace.folder)) options.defaultPath = workspace.folder;
+        needsProjectLocation ||= workspace.folder !== null && !isDirectory(workspace.folder);
+        const options = {
+          title: needsProjectLocation ? 'Locate Project Folder' : 'Open Project Folder',
+          properties: ['openDirectory']
+        };
+        if (workspace.folder && !needsProjectLocation) options.defaultPath = workspace.folder;
         const { canceled, filePaths } = await dialog.showOpenDialog(window, options);
         if (canceled || stopping || owner.isDestroyed()) return null;
         const [folder] = filePaths;
         if (!folder || !isDirectory(folder)) throw new Error('That folder is unavailable. Choose another folder.');
-        if (folder === workspace.folder) return null;
+        if (folder === workspace.folder && !needsProjectLocation) return null;
         if (terminals.hasLive()) {
           const choice = await dialog.showMessageBox(window, {
             type: 'question', message: 'Open another project folder?',
@@ -44,9 +49,10 @@ function attachWorkspace({ ipcMain, dialog, window, userData, preview }) {
           });
           if (choice.response !== 1 || stopping || owner.isDestroyed()) return null;
         }
-        const next = saveWorkspace(file, freshWorkspace(folder));
+        const next = needsProjectLocation ? { ...workspace, folder } : freshWorkspace(folder);
+        workspace = saveWorkspace(file, next);
         terminals.closeAll();
-        workspace = next;
+        needsProjectLocation = false;
         recovery = null;
         return workspace;
       } finally {
