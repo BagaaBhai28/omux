@@ -65,7 +65,13 @@ Function .onInit
   fresh:
     EnumRegValue $0 HKCU "${UninstallKey}" 0
     StrCmp $0 "" 0 unmanaged
-    GetFullPathName $INSTDIR "$INSTDIR"
+    ; The NSIS path helper requires the final path component to exist.
+    System::Call 'kernel32::GetFullPathNameW(w "$INSTDIR", i ${NSIS_MAX_STRLEN}, w .r0, p 0) i.r1'
+    ${If} $1 = 0
+    ${OrIf} $1 >= ${NSIS_MAX_STRLEN}
+      Goto unmanaged
+    ${EndIf}
+    StrCpy $INSTDIR $0
     StrCmp $INSTDIR "$APPDATA\Omux" unmanaged
     IfFileExists "$INSTDIR" unmanaged
     IfFileExists "$SMPROGRAMS\Omux.lnk" unmanaged
