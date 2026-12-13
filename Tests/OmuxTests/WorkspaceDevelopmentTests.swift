@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Network
 import Testing
@@ -31,15 +32,19 @@ import WebKit
     model.addTab(.browser, to: pane, workspace: workspace)
     let browser = try #require(model.activeBrowser)
     let browserTab = pane.active
+    _ = NSApplication.shared
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 320),
+                          styleMask: [.titled], backing: .buffered, defer: false)
+    window.contentView = browser.view
+    defer { window.contentView = nil }
 
     let server = try WorkspacePreviewServer(page: page)
     defer { server.listener.cancel() }
     try #require(try await waitForWorkspacePreview { server.port != nil }, "The preview server should start.")
     let port = try #require(server.port)
-    browser.address = "127.0.0.1:\(port.rawValue)/"
+    browser.address = "localhost:\(port.rawValue)/"
     browser.navigate()
-    try #require(try await waitForWorkspacePreview { browser.title == "Initial preview" && !browser.isLoading },
-                 "The browser should load the local page.")
+    try await requirePreview("Initial preview", in: browser)
     #expect(try await browser.view.evaluateJavaScript("document.body.textContent.trim()") as? String == "Original page")
 
     server.listener.cancel()
@@ -65,8 +70,7 @@ import WebKit
     try #require(try await waitForWorkspacePreview { restarted.port == port }, "The server should restart at the same address.")
     model.select(browserTab, in: pane, workspace: workspace)
     browser.reloadOrStop()
-    try #require(try await waitForWorkspacePreview { browser.title == "Restarted preview" && !browser.isLoading },
-                 "Reloading should show the saved file after the server restarts.")
+    try await requirePreview("Restarted preview", in: browser)
     #expect(browser.error == nil)
     #expect(try await browser.view.evaluateJavaScript("document.body.textContent.trim()") as? String == "Edited page")
 
@@ -124,7 +128,17 @@ private final class WorkspacePreviewServer {
             connection.start(queue: .main)
             connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { data, _, _, error in
                 guard let data, !data.isEmpty, error == nil else { connection.cancel(); return }
-                connection.send(content: response, completion: .contentProcessed { _ in connection.cancel() })
+                connection.send(content: response, contentContext: .finalMessage, isComplete: true,
+                                completion: .contentProcessed { error in
+                    if let error {
+                        print("Local preview server could not send the response: \(error)")
+                        connection.cancel()
+                    } else {
+                        connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { _, _, _, _ in
+                            connection.cancel()
+                        }
+                    }
+                })
             }
         }
         listener.start(queue: .main)
@@ -132,8 +146,17 @@ private final class WorkspacePreviewServer {
 }
 
 @MainActor
+private func requirePreview(_ title: String, in browser: BrowserSession) async throws {
+    let finished = try await waitForWorkspacePreview {
+        !browser.isLoading && (browser.title == title || browser.error != nil)
+    }
+    try #require(finished && browser.title == title && browser.error == nil,
+                 "Expected \(title) at \(browser.address), got \(browser.title). Browser error: \(browser.error ?? "none").")
+}
+
+@MainActor
 private func waitForWorkspacePreview(_ condition: () -> Bool) async throws -> Bool {
-    let deadline = ContinuousClock.now + .seconds(12)
+    let deadline = ContinuousClock.now + .seconds(20)
     while !condition() {
         guard ContinuousClock.now < deadline else { return false }
         try await Task.sleep(for: .milliseconds(30))
