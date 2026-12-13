@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Network
 import Testing
@@ -100,6 +101,42 @@ import Testing
 
         try await fixture.send("exit", using: first, step: "End the disposable shell")
         _ = try await waitFor("Wait for the disposable shell to exit") { fixture.shell.isRunning ? nil : true }
+    }
+
+    @Test func pairedClientListsAndClosesDisposableShell() async throws {
+        let fixture = try MacTerminalConnectionFixture()
+        let client = RemoteTerminalClient()
+        let pid: pid_t
+        do {
+            defer {
+                client.disconnect()
+                fixture.close()
+            }
+
+            let invitation = try await fixture.start()
+            _ = try await runStep("Pair the local terminal client") {
+                try await pair(client, to: invitation, on: fixture.host)
+            }
+            let terminal = try await fixture.listShell(using: client, step: "Find the disposable shell in the terminal list")
+            #expect(fixture.host.clientCount == 1)
+            #expect(terminal.id == fixture.shell.id)
+            #expect(terminal.workspaceID == fixture.workspaceID)
+            #expect(terminal.title == fixture.shell.title)
+            let reportedDirectory = URL(fileURLWithPath: terminal.directory).resolvingSymlinksInPath().path
+            #expect(reportedDirectory == fixture.directory.resolvingSymlinksInPath().path)
+            #expect(terminal.isRunning && terminal.columns > 0 && terminal.rows > 0)
+            pid = try #require(fixture.shell.processID, "The running shell must have a process ID.")
+            #expect(Darwin.kill(pid, 0) == 0)
+        }
+
+        #expect(!fixture.host.enabled && fixture.host.clientCount == 0)
+        #expect(!FileManager.default.fileExists(atPath: fixture.directory.path))
+        await #expect(throws: RemoteSessionError.self, "Cleanup should disconnect the local client.") {
+            try await client.sessions()
+        }
+        _ = try await waitFor("Verify that fixture cleanup stopped the shell process") {
+            Darwin.kill(pid, 0) == -1 && errno == ESRCH ? true : nil
+        }
     }
 
     @Test func pairedPromptPublishesAttentionAndRecordsOneReply() async throws {
