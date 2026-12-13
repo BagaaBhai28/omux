@@ -33,10 +33,14 @@
     </div>
   </div>
   <main id="panes" aria-label="Terminal panes" aria-keyshortcuts="Control+Shift+PageUp Control+Shift+PageDown"></main>
-  <footer><span id="status" role="status">Loading workspace…</span><span id="runtime"></span></footer>
+  <footer>
+    <span id="status" role="status">Loading workspace…</span>
+    <span id="workspace-recovery" role="status" hidden></span>
+    <span id="runtime"></span>
+  </footer>
   <aside id="local-preview" aria-label="Local web preview" hidden>
     <form id="preview-address">
-      <input id="preview-url" type="url" aria-label="Local server address" placeholder="http://localhost:3000" required>
+      <input id="preview-url" type="text" inputmode="url" aria-label="Local server address" placeholder="localhost:3000" required>
       <button type="submit">Open</button>
       <button id="reload-preview" type="button" disabled>Reload</button>
       <button id="close-preview" type="button">Close</button>

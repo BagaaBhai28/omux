@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const { test } = require('node:test');
-const { allowedRequest, createLocalPreview, loopbackURL, previewBounds } = require('../src/local-preview.cjs');
+const { allowedRequest, createLocalPreview, loopbackURL, previewBounds, submittedLoopbackURL } = require('../src/local-preview.cjs');
 
 test('preview accepts HTTP and HTTPS loopback addresses and keeps external navigation and requests out', () => {
   for (const address of ['http://localhost:3000/test', 'http://127.0.0.1:8000', 'https://[::1]:8443']) {
@@ -17,6 +17,23 @@ test('preview accepts HTTP and HTTPS loopback addresses and keeps external navig
   assert.equal(allowedRequest({ url: 'blob:http://localhost:3000/id', resourceType: 'other' }), true);
   assert.equal(allowedRequest({ url: 'data:image/png;base64,', resourceType: 'image' }), true);
   assert.equal(allowedRequest({ url: 'data:text/html,hello', resourceType: 'subFrame' }), false);
+});
+
+test('submitted loopback shorthand defaults to HTTP and retains the port and URL components', () => {
+  for (const [address, expected] of [
+    ['localhost:3000', 'http://localhost:3000/'],
+    [' 127.0.0.1:5173/path?q=1#section ', 'http://127.0.0.1:5173/path?q=1#section'],
+    ['[::1]:8000/path', 'http://[::1]:8000/path'],
+    ['https://localhost:8443/path?q=1#section', 'https://localhost:8443/path?q=1#section']
+  ]) {
+    assert.equal(submittedLoopbackURL(address)?.href, expected, address);
+  }
+  for (const address of [
+    '', 'localhost:invalid', 'localhost:65536', '::1:3000', 'localhost.example.invalid:3000',
+    'https://example.invalid', 'user:pass@localhost:3000', 'http://user:pass@localhost:3000'
+  ]) {
+    assert.equal(submittedLoopbackURL(address), null, address);
+  }
 });
 
 test('native preview bounds stay within the host content area', () => {
@@ -62,7 +79,8 @@ test('the view uses an isolated session and closes cleanly after retry and a blo
   assert.throws(() => preview.open('https://example.invalid'), /localhost/);
   assert.equal(children.size, 0);
   preview.setBounds({ x: 350, y: 95, width: 350, height: 380 });
-  preview.open('http://localhost:3000/');
+  preview.open('localhost:3000');
+  assert.equal(events.at(-1)[1].address, 'http://localhost:3000/');
   const [view] = children;
   const contents = view.webContents;
   assert.equal(view.preferences.session, partition);

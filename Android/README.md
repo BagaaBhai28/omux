@@ -17,9 +17,9 @@ Use Android 8.0 or later. If more than one device is connected, run `adb devices
 
 On the Mac, enable **Mobile Access**. In Android, choose **Add Device** and scan the QR code or paste the pairing link. Enter the code displayed on Android in Mobile Access on your Mac. For account discovery, sign in to the same Omnix account on both devices. See [pairing and access away from home](../docs/user-guide.md#pair-a-phone).
 
-## Run JVM unit tests
+## Run unit tests
 
-From the `Android` directory, run:
+From the `Android` directory, run the same JVM unit tests as the Android CI job. They don’t require an emulator or signing credentials.
 
 ```sh
 ./gradlew :app:testDebugUnitTest

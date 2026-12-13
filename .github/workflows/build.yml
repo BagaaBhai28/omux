@@ -86,12 +86,12 @@ jobs:
             Android/**/*.gradle
             Android/gradle.properties
             Android/gradle/wrapper/gradle-wrapper.properties
-      - name: Build APK
+      - name: Build APK and run unit tests
         shell: bash
         working-directory: Android
         run: |
           log=$(mktemp "$RUNNER_TEMP/omux-gradle.XXXXXX")
-          if ./gradlew :app:assembleDebug 2>&1 | tee "$log"; then
+          if ./gradlew :app:assembleDebug :app:testDebugUnitTest 2>&1 | tee "$log"; then
             exit 0
           fi
           if ! grep -Eq 'https://repo[.]maven[.]apache[.]org/.*Received status code 429 from server' "$log"; then
@@ -99,4 +99,4 @@ jobs:
           fi
           echo "Maven Central rate limited dependency downloads. Retrying once in 60 seconds."
           sleep 60
-          ./gradlew :app:assembleDebug
+          ./gradlew :app:assembleDebug :app:testDebugUnitTest

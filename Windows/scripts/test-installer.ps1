@@ -16,6 +16,8 @@ $directory = Join-Path ([IO.Path]::GetTempPath()) ('Omux Preview ' + [char]233 +
 $install = Join-Path $directory 'Install'
 $project = Join-Path $directory 'Project'
 $data = Join-Path $directory 'App Data'
+$layout = Join-Path $data 'workspace-v1.json'
+$backup = "$layout.bak"
 $uninstaller = Join-Path $install 'Uninstall Omux.exe'
 $report = Join-Path (Split-Path $Installer) 'windows-verification.json'
 
@@ -41,7 +43,7 @@ $pane = [guid]::NewGuid().ToString()
     folder = $project
     active = $tab
     tabs = @(@{ id = $tab; active = $pane; tree = @{ id = $pane; profile = 'powershell' } })
-} | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8NoBOM -LiteralPath (Join-Path $data 'workspace-v1.json')
+} | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8NoBOM -LiteralPath $layout
 
 try {
     # NSIS requires /D to be last and the path unquoted, including spaces.
@@ -58,11 +60,20 @@ try {
 
     $env:OMUX_USER_DATA_DIR = $data
     $env:OMUX_VERIFY_RESTORE = '0'
+    $env:OMUX_VERIFY_RECOVERY = '0'
     $first = Test-InstalledPreview $executable 'preview-check.json'
     if ($first.localPreview -ne $true) { throw 'The local web preview smoke test did not pass.' }
     $env:OMUX_VERIFY_RESTORE = '1'
     $restored = Test-InstalledPreview $executable 'restore-check.json'
     if ($first.arch -ne 'x64' -or -not $restored.restored) { throw 'Expected x64 and a restored workspace.' }
+    if (-not (Test-Path -LiteralPath $backup -PathType Leaf)) { throw 'The app did not preserve a workspace backup.' }
+    if ((Get-FileHash -LiteralPath $layout).Hash -ne (Get-FileHash -LiteralPath $backup).Hash) {
+        throw 'The workspace backup does not match the saved recovery fixture.'
+    }
+    Set-Content -Encoding utf8NoBOM -LiteralPath $layout -Value '{'
+    $env:OMUX_VERIFY_RECOVERY = '1'
+    $recovered = Test-InstalledPreview $executable 'recover-check.json'
+    if (-not $recovered.restored -or -not $recovered.recovered) { throw 'Expected recovery from the previous workspace layout.' }
     if (@(Get-CimInstance Win32_Process -Filter "Name = 'Omux.exe'" | Where-Object { $_.ExecutablePath -eq $executable }).Count) {
         throw 'Omux processes remain after the installed app exits.'
     }
@@ -71,11 +82,12 @@ try {
     if ($uninstall.ExitCode -ne 0 -or (Test-Path $shortcut) -or (Test-Path $registry) -or (Test-Path $executable)) {
         throw 'Uninstall did not remove the installed app and its per-user entries.'
     }
-    if (-not (Test-Path (Join-Path $data 'workspace-v1.json'))) { throw 'Uninstall removed workspace data.' }
+    if (-not (Test-Path -LiteralPath $layout) -or -not (Test-Path -LiteralPath $backup)) { throw 'Uninstall removed workspace data.' }
     $os = Get-CimInstance Win32_OperatingSystem
     @{
         os = $os.Caption; build = $os.BuildNumber; architecture = $first.arch
         electron = $first.electron; installed = $true; restored = $true; uninstalled = $true
+        recoveredWorkspace = $recovered.recovered
         localWebPreview = $first.localPreview
         preservedWorkspace = $true; signing = (Get-AuthenticodeSignature -FilePath $Installer).Status.ToString()
         installer = (Split-Path -Leaf $Installer); sha256 = (Get-FileHash -LiteralPath $Installer).Hash

@@ -22,7 +22,17 @@ struct RecentlyClosedView: View {
         }
         VStack(alignment: .leading, spacing: 12) {
             Text("Recently Closed").font(.headline)
-            TextField("Search closed items", text: $query)
+            HStack(spacing: 8) {
+                TextField("Search closed items", text: $query)
+                if !query.isEmpty {
+                    Button("Clear Search", systemImage: "xmark.circle.fill") { query = "" }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel("Clear Search")
+                        .help("Clear Search")
+                }
+            }
             if result.isEmpty {
                 Text(query.isEmpty ? "Windows, workspaces, and tabs appear here after you close them." : "No matches.")
                     .foregroundStyle(.secondary)

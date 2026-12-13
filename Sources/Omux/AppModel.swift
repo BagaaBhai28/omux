@@ -50,6 +50,15 @@ final class WorkspaceServices {
         if let data = try? JSONEncoder().encode(bookmarks) { preferences.set(data, forKey: Self.bookmarksKey) }
     }
 
+    func removeBookmark(_ id: URL) {
+        guard let index = bookmarks.firstIndex(where: { $0.id == id }) else { return }
+        var remaining = bookmarks
+        remaining.remove(at: index)
+        guard let data = try? JSONEncoder().encode(remaining) else { return }
+        bookmarks = remaining
+        preferences.set(data, forKey: Self.bookmarksKey)
+    }
+
     func updateAgent(_ record: AgentRecord) {
         agentRecords.removeAll { $0.id == record.id }
         agentRecords.insert(record, at: 0)

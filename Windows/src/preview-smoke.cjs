@@ -2,7 +2,7 @@ const { writeFile } = require('node:fs/promises');
 const path = require('node:path');
 
 // These functions run in the same sandboxed renderer a user interacts with.
-async function exerciseLayout(restoring) {
+async function exerciseLayout(restoring, recovering) {
   const find = selector => document.querySelector(selector);
   const panes = () => [...document.querySelectorAll('.terminal-pane')];
   const tabs = () => [...document.querySelectorAll('#tabs .tab')];
@@ -43,6 +43,10 @@ async function exerciseLayout(restoring) {
 
   await waitFor('Start both shell profiles', () => panes().length === (restoring ? 2 : 1) &&
     panes().every(pane => pane.dataset.state === 'running'));
+  const notice = find('#workspace-recovery');
+  if (recovering ? notice.hidden || notice.textContent !== 'Recovered the previous workspace layout.' : !notice.hidden) {
+    throw new Error('The workspace recovery notice did not match the saved layout state.');
+  }
   const first = panes()[0];
   if (restoring) {
     const second = panes()[1];
@@ -56,7 +60,12 @@ async function exerciseLayout(restoring) {
     await waitFor('Receive output from both restored shells before closing the window', () =>
       output(first).includes('OMUX-RESTORED-PS') && output(second).includes('OMUX-RESTORED-CMD') &&
       panes().every(pane => pane.dataset.state === 'running'));
-    return { restored: true };
+    if (!recovering) {
+      // The commands above change focus. Match the backup to the final selection before corrupting the primary.
+      await waitForPaneFocus(second, 'Save the active pane for the recovery check');
+      await window.omux.workspace.save(await window.omux.workspace.load());
+    }
+    return { restored: true, recovered: recovering };
   }
 
   input(first, "function global:prompt { 'omux-check> ' }; $omuxWidth = $Host.UI.RawUI.WindowSize.Width; Write-Output ('OMUX-PS-'+'READY');\nWrite-Output ('OMUX-CWD-' + (Test-Path -LiteralPath 'omux-preview-probe.txt'))");
@@ -114,9 +123,11 @@ async function exerciseLayout(restoring) {
 
 async function verifyPreview(window, localPreview) {
   const restoring = process.env.OMUX_VERIFY_RESTORE === '1';
+  const recovering = process.env.OMUX_VERIFY_RECOVERY === '1';
   const contents = window.webContents;
-  const result = await contents.executeJavaScript(`(${exerciseLayout.toString()})(${restoring})`, true);
-  const file = path.join(process.env.OMUX_USER_DATA_DIR, restoring ? 'restore-check.json' : 'preview-check.json');
+  const result = await contents.executeJavaScript(`(${exerciseLayout.toString()})(${restoring}, ${recovering})`, true);
+  const record = recovering ? 'recover-check.json' : restoring ? 'restore-check.json' : 'preview-check.json';
+  const file = path.join(process.env.OMUX_USER_DATA_DIR, record);
   await writeFile(file, JSON.stringify({ ...result, localPreview, electron: process.versions.electron, arch: process.arch }));
   console.log('[Omux preview test] PASS', file);
 }
