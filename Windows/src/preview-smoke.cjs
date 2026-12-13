@@ -41,6 +41,56 @@ async function exerciseLayout(restoring, recovering) {
     });
   }
 
+  async function checkDividerDrag(divider, axis) {
+    const across = axis === 'columns';
+    const position = bounds => across ? bounds.left : bounds.top;
+    const origin = divider.getBoundingClientRect();
+    const grab = position(origin) + 5;
+    const selected = active();
+    divider.focus();
+    const pointerId = 1;
+    let captured = false;
+    const dispatch = (type, point) => divider.dispatchEvent(new PointerEvent(type, {
+      pointerId, isPrimary: true, bubbles: true, cancelable: true,
+      clientX: across ? point : origin.left + origin.width / 2,
+      clientY: across ? origin.top + origin.height / 2 : point
+    }));
+    // Synthetic pointer events need a capture stand-in to exercise the renderer's drag handlers.
+    divider.setPointerCapture = id => { captured = id === pointerId; };
+    divider.hasPointerCapture = id => captured && id === pointerId;
+    try {
+      dispatch('pointerdown', grab);
+      if (!captured) throw new Error('The split divider did not capture the drag.');
+      for (const distance of [0, 24]) {
+        dispatch('pointermove', grab + distance);
+        const actual = position(divider.getBoundingClientRect());
+        if (Math.abs(actual - position(origin) - distance) > 1) {
+          throw new Error(`The ${axis} divider did not stay under the grab point after moving ${distance}px.`);
+        }
+      }
+
+      const split = divider.parentElement.getBoundingClientRect();
+      for (const [point, expected] of [
+        [position(split) - 20, '15'],
+        [across ? split.right + 20 : split.bottom + 20, '85']
+      ]) {
+        dispatch('pointermove', point);
+        if (divider.getAttribute('aria-valuenow') !== expected) {
+          throw new Error(`The ${axis} divider did not respect its ${expected}% limit.`);
+        }
+      }
+      dispatch('pointermove', grab);
+    } finally {
+      if (captured) {
+        captured = false;
+        dispatch('lostpointercapture', grab);
+      }
+      delete divider.setPointerCapture;
+      delete divider.hasPointerCapture;
+    }
+    await waitForPaneFocus(selected, `The ${axis} divider returns focus to the selected terminal`);
+  }
+
   await waitFor('Start both shell profiles', () => panes().length === (restoring ? 2 : 1) &&
     panes().every(pane => pane.dataset.state === 'running'));
   const notice = find('#workspace-recovery');
@@ -91,6 +141,7 @@ async function exerciseLayout(restoring, recovering) {
   const divider = find('.divider');
   divider.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
   await waitFor('Save the resized divider', async () => (await window.omux.workspace.load()).tabs[0].tree.ratio === 0.55);
+  await checkDividerDrag(divider, 'columns');
   const textarea = first.querySelector('textarea');
   textarea.focus();
   textarea.dispatchEvent(new KeyboardEvent('keydown', {
@@ -108,6 +159,8 @@ async function exerciseLayout(restoring, recovering) {
   if (tabs().length !== 2 || panes().length !== 1) throw new Error('The new-tab shortcut did not create a tab.');
   shortcut(active().querySelector('textarea'), 'E');
   if (!find('.split.rows') || panes().length !== 2) throw new Error('The split-down shortcut did not create a pane.');
+  await waitFor('Start both stacked shells', () => panes().every(pane => pane.dataset.state === 'running'));
+  await checkDividerDrag(find('.split.rows > .divider'), 'rows');
   shortcut(active().querySelector('textarea'), 'W');
   if (tabs().length !== 2 || panes().length !== 1) throw new Error('The close shortcut did not close the active pane.');
   shortcut(find('#new-tab'), 'PageUp', false);
