@@ -88,7 +88,7 @@ try {
     }
     $exeHash = (Get-FileHash -LiteralPath $exe).Hash
 
-    Invoke-Setup $faulty 'Induced activation failure' -ExpectedExit 1
+    Invoke-Setup $faulty 'Induced activation failure' -ExpectedExit 3
     Assert-Registration 'Activation rollback'
     if ((Get-FileHash -LiteralPath $exe).Hash -ne $exeHash -or (Get-FileHash -LiteralPath $layout).Hash -ne $workspaceHash) {
         throw 'Activation rollback changed the installed executable or workspace data.'

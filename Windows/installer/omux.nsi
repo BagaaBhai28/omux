@@ -24,6 +24,7 @@ Var InstallParent
 Var Transaction
 Var PendingShortcut
 Var FailureMessage
+Var FailureExit
 
 !macro IfOmuxDirectory DIRECTORY
   System::Call 'kernel32::GetFileAttributesW(w "${DIRECTORY}") i.r0'
@@ -40,7 +41,7 @@ Function .onInit
   ${If} $0 = 0
   ${OrIf} $1 = 183
     MessageBox MB_OK|MB_ICONSTOP "Close the other Omux setup window and try again." /SD IDOK
-    SetErrorLevel 1
+    SetErrorLevel 10
     Quit
   ${EndIf}
 
@@ -72,7 +73,7 @@ Function .onInit
 
   unmanaged:
     MessageBox MB_OK|MB_ICONSTOP "Setup could not verify the Omux installation. If a previous setup was interrupted, restore the previous installation using the Windows preview guide, then try again." /SD IDOK
-    SetErrorLevel 1
+    SetErrorLevel 11
     Quit
 FunctionEnd
 
@@ -131,9 +132,11 @@ Section "Install Omux"
   IfErrors cancel
 
   stage:
+    StrCpy $FailureExit 12
     StrCpy $FailureMessage "Setup could not stage the Omux files. No installed files were replaced."
     ClearErrors
     CreateDirectory "$InstallParent"
+    IfErrors failed
     GetTempFileName $0 "$InstallParent"
     IfErrors failed
     ${GetFileName} "$0" $1
@@ -146,7 +149,9 @@ Section "Install Omux"
     ${EndIf}
     ClearErrors
     SetOutPath "$Transaction\new"
+    IfErrors failed
     File /r "${PAYLOAD_FILES}"
+    IfErrors failed
     WriteUninstaller "$Transaction\new\Uninstall Omux.exe"
     IfErrors failed
     SetOutPath "$InstallParent"
@@ -154,24 +159,30 @@ Section "Install Omux"
     StrCmp $RegisteredInstall "" activate
     Call WaitForOmuxExit
     IfErrors cancel
+    StrCpy $FailureExit 13
     StrCpy $FailureMessage "Setup could not move the previous installation. Close Omux and try again."
     ClearErrors
     Rename "$INSTDIR" "$Transaction\previous"
     IfErrors failed
 
   activate:
+    StrCpy $FailureExit 14
     StrCpy $FailureMessage "Setup could not activate the replacement. The previous installation, if any, is still available at its original location."
     ClearErrors
     !ifdef OMUX_TEST_FAIL_ACTIVATION
+      StrCpy $FailureExit 3
       SetErrors
     !else
       Rename "$Transaction\new" "$INSTDIR"
     !endif
     IfErrors restore_previous
 
-    StrCpy $FailureMessage "Setup could not update the Start menu or uninstall entry. The previous installation, if any, was restored."
+    StrCpy $FailureExit 15
+    StrCpy $FailureMessage "Setup could not update the Start menu shortcut. The previous installation, if any, was restored."
     SetOutPath "$INSTDIR"
     ClearErrors
+    CreateDirectory "$SMPROGRAMS"
+    IfErrors undo_activation
     GetTempFileName $PendingShortcut "$SMPROGRAMS"
     IfErrors undo_activation
     Delete "$PendingShortcut"
@@ -183,6 +194,8 @@ Section "Install Omux"
       Goto undo_activation
     ${EndIf}
     StrCpy $PendingShortcut ""
+    StrCpy $FailureExit 16
+    StrCpy $FailureMessage "Setup could not update the uninstall entry. The previous installation, if any, was restored."
     ClearErrors
     StrCmp $RegisteredInstall "" 0 +2
       Call WriteFreshRegistration
@@ -222,7 +235,7 @@ Section "Install Omux"
   failed:
     Call CleanStaging
     MessageBox MB_OK|MB_ICONSTOP "$FailureMessage" /SD IDOK
-    SetErrorLevel 1
+    SetErrorLevel $FailureExit
     Quit
 
   cancel:
@@ -233,7 +246,7 @@ Section "Install Omux"
   recovery_required:
     ${GetFileName} "$Transaction" $0
     MessageBox MB_OK|MB_ICONSTOP "Setup could not finish restoring Omux. See the Windows preview guide for recovery from $0." /SD IDOK
-    SetErrorLevel 1
+    SetErrorLevel 17
     Quit
 
   done:
