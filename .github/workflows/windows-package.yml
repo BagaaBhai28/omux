@@ -47,6 +47,10 @@ jobs:
           npm run package:windows
       - name: Test install, native terminals, workspace restore, and uninstall
         run: ./scripts/test-installer.ps1
+      - name: Test upgrade rollback and cancellation while Omux is running
+        run: |
+          $env:MAKENSIS = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
+          ./scripts/test-installer-upgrade.ps1
       - id: upload
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:

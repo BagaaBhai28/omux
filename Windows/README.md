@@ -6,8 +6,11 @@ the project and layout with fresh shells the next time it opens.
 
 ## Download and install
 
-If you installed an earlier preview, quit Omux and uninstall it in Windows
-Settings before installing the new build. Uninstall preserves workspace data.
+To upgrade or reinstall this preview, quit Omux and run setup. It uses the
+registered per-user installation directory and keeps workspace data under
+`%APPDATA%\Omux`. If Omux is still running, close it and choose **Retry**,
+or choose **Cancel** to keep using the current installation. To install an
+older preview, uninstall the current app first and then run the older setup.
 
 1. Open [Omux releases](https://github.com/Omnix-hq/omux/releases) and download the Windows x64 setup executable and `SHA256SUMS.txt` from the same release. For a development build, sign in to GitHub, open a passing [Build and test run](https://github.com/Omnix-hq/omux/actions/workflows/build.yml?query=branch%3Amain), and extract its **omux-windows-x64-preview-…** artifact.
 2. Verify the installer with `Get-FileHash .\omux-windows-x64-*-setup.exe -Algorithm SHA256` and compare the result with the matching line in `SHA256SUMS.txt`.
@@ -18,6 +21,14 @@ Electron and the Windows terminal runtime. Node.js and administrator access are
 only relevant to development tooling and are unnecessary for the installed app.
 Use **Settings → Apps → Installed apps → Omux Windows Preview → Uninstall** to
 remove it. Workspace metadata stays under `%APPDATA%\Omux`.
+
+If setup cannot activate the replacement files, it restores the previous
+installation. If setup was interrupted or reports that it could not restore
+Omux, close the app and look in the installation directory's parent for the
+`Omux.setup-…` folder identified by setup. If it contains `previous`, move
+any incomplete installation aside, then move `previous` back to the original
+installation path and rerun setup. Workspace data stays under
+`%APPDATA%\Omux`. Check any retained backup for files you need before removing it.
 
 [Get the Android app on GitHub](https://github.com/bibek200620/Omnix-App/releases/latest)
 
@@ -84,6 +95,9 @@ the saved layout, and uninstall. It uploads the download after those checks
 pass. The artifact includes the checksum and a verification record with the
 runner OS and commit. Run the same installer test from a disposable Windows
 account with `pwsh -File ./scripts/test-installer.ps1` after packaging.
+CI also runs `pwsh -File ./scripts/test-installer-upgrade.ps1` to check
+an upgrade at the registered path, rollback, and silent cancellation while
+Omux is open.
 
 For the [clean Windows 11 check](https://github.com/Omnix-hq/omux/issues/56),
 use a fresh x64 VM and a standard user. Install the artifact, launch from
