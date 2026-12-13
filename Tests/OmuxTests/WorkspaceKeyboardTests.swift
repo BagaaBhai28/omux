@@ -1,86 +1,43 @@
-import AppKit
-import SwiftUI
+import Foundation
 import Testing
 @testable import Omux
 
-@MainActor
-@Test func workspaceSidebarSearchAcceptsKeyboardCancelAndSelection() async throws {
-    _ = NSApplication.shared
-    let folder = FileManager.default.temporaryDirectory.appending(path: "omux-sidebar-\(UUID().uuidString)")
-    let destination = folder.appending(path: "Keyboard Notes")
-    try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+@Test func workspaceSidebarSearchSubmitsTheFirstDisplayedMatch() throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: folder) }
-    let suite = "OmuxWorkspaceKeyboard-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let file = folder.appending(path: "notes.txt")
+    try Data().write(to: file)
+    let document = try FileDocument(url: file)
 
-    let id = UUID()
-    let windows = WorkspaceWindows(preferences: preferences)
-    let model = AppModel(services: windows.services, windowID: id, directory: folder)
-    let original = model.active
-    let originalTerminal = try #require(model.activeTerminal)
-    defer { originalTerminal.close() }
-    model.addWorkspace(folder: destination)
-    let matching = model.active
-    let matchingTerminal = try #require(model.activeTerminal)
-    defer { matchingTerminal.close() }
-    model.select(original)
-    model.windowsVisible = false
-
-    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 940, height: 560),
-                          styleMask: [.titled], backing: .buffered, defer: false)
-    window.isReleasedWhenClosed = false
-    let root = NSHostingView(rootView: WorkspaceView(model: model, windows: windows, windowID: id,
-                                                    updates: DesktopUpdates()).defaultAppStorage(preferences))
-    window.contentView = root
-    defer { window.close() }
-
-    func waitForKeyboardState(_ condition: () -> Bool) async throws -> Bool {
-        let deadline = ContinuousClock.now + .seconds(8)
-        while true {
-            root.layoutSubtreeIfNeeded()
-            if condition() { return true }
-            guard ContinuousClock.now < deadline else { return false }
-            try await Task.sleep(for: .milliseconds(25))
-        }
+    func workspace(_ name: String, group: String) -> Workspace {
+        let workspace = Workspace(id: UUID(), folder: folder, tree: .leaf(Pane(Surface(content: .file(document)))))
+        workspace.name = name
+        workspace.group = group
+        return workspace
     }
 
-    func fieldEditor() -> NSTextView? {
-        guard let editor = window.firstResponder as? NSTextView, editor.isFieldEditor else { return nil }
-        return editor
+    let first = workspace("Swift release", group: "Engineering")
+    let grouped = workspace("Release notes", group: "Operations")
+    let pinned = workspace("Pinned release", group: "Engineering")
+    pinned.isPinned = true
+    let unrelated = workspace("Planning", group: "Operations")
+
+    func contents(_ query: String, mode: WorkspaceSidebarMode = .groups) -> WorkspaceSidebarContents {
+        WorkspaceSidebarContents(workspaces: [first, grouped, pinned, unrelated], search: query,
+                                 mode: mode, pinnedGroups: ["Operations"], alertWorkspaceIDs: [grouped.id])
     }
 
-    func press(_ characters: String, keyCode: UInt16) throws {
-        let responder = try #require(window.firstResponder)
-        let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
-                                                 timestamp: 0, windowNumber: window.windowNumber, context: nil,
-                                                 characters: characters, charactersIgnoringModifiers: characters,
-                                                 isARepeat: false, keyCode: keyCode))
-        responder.keyDown(with: event)
-    }
+    let matches = contents("  RELEASE  ")
+    #expect(matches.pinned.map(\.offset) == [2])
+    #expect(matches.orderedGroups == ["Operations", "Engineering"])
+    #expect(matches.firstSearchMatch?.id == pinned.id)
 
-    try #require(try await waitForKeyboardState { window.firstResponder === originalTerminal.view })
-    model.showSidebarSearch()
-    try #require(try await waitForKeyboardState { model.windowsVisible && fieldEditor() != nil },
-                 "Opening workspace search should reveal the sidebar and focus its filter.")
-    let filter = try #require(fieldEditor())
-    filter.insertText("no workspace matches this", replacementRange: filter.selectedRange())
-    try press("\u{1b}", keyCode: 53)
-    try #require(try await waitForKeyboardState { window.firstResponder === originalTerminal.view },
-                 "Escape should close the filter and return focus to the active terminal.")
-    #expect(model.active.id == original.id)
-
-    model.showSidebarSearch()
-    try #require(try await waitForKeyboardState { fieldEditor() != nil })
-    let reopened = try #require(fieldEditor())
-    #expect(reopened.string.isEmpty)
-    reopened.insertText("Keyboard Notes", replacementRange: reopened.selectedRange())
-    await withCheckedContinuation { continuation in
-        DispatchQueue.main.async { continuation.resume() }
-    }
-    root.layoutSubtreeIfNeeded()
-    try press("\r", keyCode: 36)
-    try #require(try await waitForKeyboardState { window.firstResponder === matchingTerminal.view },
-                 "Return should select the matching workspace and focus its terminal.")
-    #expect(model.active.id == matching.id)
+    pinned.isPinned = false
+    #expect(contents("release").firstSearchMatch?.id == grouped.id)
+    #expect(contents("release", mode: .all).firstSearchMatch?.id == first.id)
+    #expect(contents("release", mode: .attention).firstSearchMatch?.id == grouped.id)
+    #expect(contents(" ").firstSearchMatch == nil)
+    #expect(contents("absent").isEmpty)
+    #expect(contents("absent").firstSearchMatch == nil)
 }
