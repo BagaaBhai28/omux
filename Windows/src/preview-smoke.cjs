@@ -72,6 +72,23 @@ async function exerciseLayout(restoring, recovering) {
   await waitFor('Receive PowerShell output from a multiline paste in the project folder',
     () => output(first).includes('OMUX-PS-READY') && output(first).includes('OMUX-CWD-True') &&
       output(first).trimEnd().endsWith('omux-check>'));
+  find('#profile').value = 'windows-powershell';
+  shortcut(first.querySelector('textarea'), 'T');
+  const windowsPowerShell = active();
+  await waitFor('Start the explicit Windows PowerShell profile in its own tab', () =>
+    tabs().length === 2 && windowsPowerShell?.dataset.profile === 'windows-powershell' &&
+      windowsPowerShell.dataset.state === 'running' &&
+      windowsPowerShell.querySelector('.pane-header strong').textContent === 'Windows PowerShell');
+  input(windowsPowerShell, "Write-Output ('OMUX-WINDOWS-EDITION-' + $PSVersionTable.PSEdition)");
+  await waitFor('Run a command in Windows PowerShell Desktop edition', () =>
+    output(windowsPowerShell).includes('OMUX-WINDOWS-EDITION-Desktop'));
+  input(windowsPowerShell, 'exit 0');
+  await waitFor('Keep Windows PowerShell output after exit', () =>
+    windowsPowerShell.dataset.state === 'exited' &&
+      output(windowsPowerShell).includes('OMUX-WINDOWS-EDITION-Desktop'));
+  shortcut(windowsPowerShell.querySelector('textarea'), 'W');
+  await waitForPaneFocus(first, 'Return to the original PowerShell terminal');
+
   input(first, "Write-Output ('OMUX-'+'WAITING'); Start-Sleep -Seconds 60");
   await waitFor('Start a long-running command', () => output(first).includes('OMUX-WAITING'));
 

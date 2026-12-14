@@ -17,6 +17,7 @@
   const sessions = new Map();
   function shellName(profile) {
     if (profile.startsWith('wsl:')) return 'WSL — ' + profile.slice(4);
+    if (profile === 'windows-powershell') return 'Windows PowerShell';
     return profile === 'cmd' ? 'Command Prompt' : 'PowerShell';
   }
   const newPane = profile => ({ id: crypto.randomUUID(), profile });

@@ -27,6 +27,24 @@ test('shell profiles use system paths and prefer PowerShell 7', () => {
   assert.equal(resolveShell('cmd', env).file, 'C:\\Windows\\System32\\cmd.exe');
 });
 
+test('the explicit Windows PowerShell profile persists and bypasses PowerShell 7', t => {
+  const folder = temporary(t);
+  const file = path.join(folder, 'workspace.json');
+  const workspace = freshWorkspace(folder);
+  workspace.tabs[0].tree.profile = 'windows-powershell';
+  const env = { SystemRoot: 'D:/Windows', ProgramFiles: 'D:/Program Files' };
+  const shell = resolveShell(workspace.tabs[0].tree.profile, env, () => true);
+  assert.deepEqual(shell, {
+    name: 'Windows PowerShell',
+    file: path.win32.join(env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+    args: ['-NoLogo']
+  });
+  assert.equal(resolveShell('powershell', env, () => true).name, 'PowerShell 7');
+  assert.equal(resolveShell('powershell', env, () => false).name, 'Windows PowerShell');
+  saveWorkspace(file, workspace);
+  assert.deepEqual(loadWorkspace(file), { workspace, recovery: null });
+});
+
 test('terminal sessions isolate output and input, coalesce resize, and close independently', async t => {
   const folder = temporary(t);
   const events = [];

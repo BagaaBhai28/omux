@@ -6,7 +6,8 @@ const { wslDistribution } = require('./wsl.cjs');
 const MAX_PANES = 16;
 const MAX_LAYOUT_BYTES = 64 * 1024;
 const isID = value => typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
-const isProfile = value => value === 'powershell' || value === 'cmd' || wslDistribution(value) !== null;
+const LOCAL_PROFILES = new Set(['powershell', 'windows-powershell', 'cmd']);
+const isProfile = value => LOCAL_PROFILES.has(value) || wslDistribution(value) !== null;
 
 function freshWorkspace(folder = null) {
   const tab = { id: randomUUID(), tree: { id: randomUUID(), profile: 'powershell' } };
