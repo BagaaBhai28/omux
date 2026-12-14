@@ -104,18 +104,67 @@ async function exerciseLayout(restoring, recovering) {
   await waitFor('Keep the exited Command Prompt pane and its output visible',
     () => second.dataset.state === 'exited' && second.querySelector('.pane-status').textContent === 'Shell exited (7)' &&
       output(second).includes('OMUX-CMD'));
+  // Release the first command from another tab so it must finish while hidden.
+  const marker = 'omux-tab-' + crypto.randomUUID();
+  const release = marker + '-release';
+  const done = marker + '-done';
+  input(first, [
+    "Write-Output ('OMUX-TAB-'+'WAIT')",
+    `while (-not (Test-Path -LiteralPath '${release}')) { Start-Sleep -Milliseconds 50 }`,
+    "Write-Output ('OMUX-TAB-'+'BACKGROUND')",
+    `Set-Content -LiteralPath '${done}' -Value 'done'`
+  ].join('; '));
+  await waitFor('Start the background command in the original tab', () => output(first).includes('OMUX-TAB-WAIT'));
+  shortcut(first.querySelector('textarea'), 'PageDown');
+  await waitForPaneFocus(second, 'Save the original tab’s active split');
+
+  find('#profile').value = 'powershell';
   shortcut(find('#new-tab'), 'T');
-  if (tabs().length !== 2 || panes().length !== 1) throw new Error('The new-tab shortcut did not create a tab.');
-  shortcut(active().querySelector('textarea'), 'E');
+  await waitFor('Start the second tab', () =>
+    tabs().length === 2 && panes().length === 1 && active()?.dataset.state === 'running');
+  const middle = active();
+  const pidPattern = /OMUX-MIDDLE-PID:(\d+)/;
+  input(middle, "Write-Output ('OMUX-MIDDLE-'+'PID:' + $PID)");
+  await waitFor('Read the second tab’s shell PID', () => pidPattern.test(output(middle)));
+  const middlePID = Number(output(middle).match(pidPattern)[1]);
+
+  shortcut(middle.querySelector('textarea'), 'T');
+  await waitFor('Start the third tab', () =>
+    tabs().length === 3 && panes().length === 1 && active()?.dataset.state === 'running');
+  const third = active();
+  shortcut(third.querySelector('textarea'), 'E');
   if (!find('.split.rows') || panes().length !== 2) throw new Error('The split-down shortcut did not create a pane.');
   shortcut(active().querySelector('textarea'), 'W');
-  if (tabs().length !== 2 || panes().length !== 1) throw new Error('The close shortcut did not close the active pane.');
+  if (tabs().length !== 3 || panes().length !== 1) throw new Error('The close shortcut did not close the active pane.');
+  input(third, [
+    `Set-Content -LiteralPath '${release}' -Value 'release'`,
+    `while (-not (Test-Path -LiteralPath '${done}')) { Start-Sleep -Milliseconds 50 }`,
+    "Write-Output ('OMUX-TAB-'+'DONE')"
+  ].join('; '));
+  await waitFor('Finish the first command while the third tab is selected', () =>
+    active() === third && !first.isConnected && output(third).includes('OMUX-TAB-DONE'));
+
+  shortcut(third.querySelector('textarea'), 'PageDown', false);
+  await waitForPaneFocus(second, 'Restore the first tab’s active pane');
+  await waitFor('Display output produced while the original tab was hidden', () => output(first).includes('OMUX-TAB-BACKGROUND'));
+  tabs()[1].querySelector('[aria-label="Close terminal tab 2"]').click();
+  if (tabs().length !== 2) throw new Error('Closing the background tab did not remove it.');
+  await waitForPaneFocus(second, 'Closing the background tab leaves the current pane focused');
+
   shortcut(find('#new-tab'), 'PageUp', false);
-  if (panes()[0] !== first) throw new Error('The previous-tab shortcut did not select the original tab.');
-  shortcut(active().querySelector('textarea'), 'PageDown', false);
-  if (panes().length !== 1) throw new Error('The next-tab shortcut did not select the new tab.');
-  shortcut(active().querySelector('textarea'), 'W');
-  if (tabs().length !== 1 || panes()[0] !== first) throw new Error('The close shortcut did not close the last pane and its tab.');
+  await waitForPaneFocus(third, 'Select the surviving third tab');
+  input(third, [
+    `while (Get-Process -Id ${middlePID} -ErrorAction SilentlyContinue) { Start-Sleep -Milliseconds 50 }`,
+    `Remove-Item -LiteralPath '${release}', '${done}'`,
+    "Write-Output ('OMUX-TAB-'+'CLOSED')"
+  ].join('; '));
+  await waitFor('Stop only the closed tab’s process and keep the third tab responsive', () =>
+    output(third).includes('OMUX-TAB-CLOSED'));
+  shortcut(third.querySelector('textarea'), 'W');
+  if (tabs().length !== 1 || panes()[0] !== first) throw new Error('The close shortcut did not return to the original tab.');
+  input(first, "Write-Output ('OMUX-TAB-'+'SURVIVOR')");
+  await waitFor('Keep the original shell responsive after closing both other tabs', () =>
+    output(first).includes('OMUX-TAB-SURVIVOR'));
   if (active() !== second) shortcut(active().querySelector('textarea'), 'PageDown');
   await waitForPaneFocus(second, 'Save the active Command Prompt pane for workspace restore');
   return { restored: false };
