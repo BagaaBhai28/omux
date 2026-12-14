@@ -99,8 +99,9 @@ privileged Electron process starts and owns the ConPTY sessions.
 ## Preview a local web app
 
 Run your development server in a terminal, click **Web Preview**, enter its
-HTTP or HTTPS URL, and click **Open**. The page opens beside the terminal.
-Supported addresses use `localhost`, `127.0.0.1`, or `[::1]`. If the
+HTTP or HTTPS URL or a port such as `3000`, and click **Open**. A port by
+itself opens its HTTP address on `localhost`. The page opens beside the
+terminal. Supported addresses use `localhost`, `127.0.0.1`, or `[::1]`. If the
 server stops, restart it and click **Reload**. Click **Close** to give the
 terminal the full workspace again.
 

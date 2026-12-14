@@ -19,6 +19,10 @@ function loopbackURL(value, protocols = PAGE_PROTOCOLS) {
 function submittedLoopbackURL(value) {
   if (typeof value !== 'string' || value.length > MAX_ADDRESS_LENGTH) return null;
   const address = value.trim();
+  if (/^[0-9]{1,5}$/.test(address)) {
+    const port = Number(address);
+    return port > 0 ? loopbackURL('http://localhost:' + port) : null;
+  }
   return loopbackURL(LOOPBACK_SHORTHAND.test(address) ? 'http://' + address : address);
 }
 
@@ -155,7 +159,7 @@ function createLocalPreview({ window, session, WebContentsView }) {
   return {
     open(value) {
       const url = submittedLoopbackURL(value);
-      if (!url) throw new Error('Enter a local address such as localhost:3000 or https://localhost:8443.');
+      if (!url) throw new Error('Enter a local port such as 3000 or a URL such as https://localhost:8443.');
       load(url.href);
     },
     reload() { if (address) load(address); },
