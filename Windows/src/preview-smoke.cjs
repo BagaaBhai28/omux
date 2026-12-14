@@ -68,6 +68,28 @@ async function exerciseLayout(restoring, recovering) {
     return { restored: true, recovered: recovering };
   }
 
+  shortcut(first.querySelector('textarea'), 'PageDown', false);
+  await waitFor('Show the unavailable saved WSL distribution', () =>
+    active()?.dataset.profile.startsWith('wsl:') && active().dataset.state === 'error' &&
+      active().querySelector('.pane-status').textContent.includes('This WSL distribution is unavailable'));
+  const unavailable = active();
+  const usePowerShell = [...unavailable.querySelectorAll('button')].find(button => button.textContent === 'Use PowerShell');
+  if (!usePowerShell || usePowerShell.hidden) throw new Error('The unavailable WSL pane has no PowerShell recovery action.');
+  usePowerShell.focus();
+  usePowerShell.click();
+  await waitFor('Run PowerShell in the same pane and save the new profile', async () => {
+    if (tabs().length !== 2 || active() !== unavailable || unavailable.dataset.state !== 'running' ||
+        unavailable.dataset.profile !== 'powershell' || !usePowerShell.hidden) return false;
+    const layout = await window.omux.workspace.load();
+    const tab = layout.tabs.find(tab => tab.id === layout.active);
+    return tab?.tree.id === unavailable.dataset.pane && tab.tree.profile === 'powershell';
+  });
+  await waitForPaneFocus(unavailable, 'Focus the recovered PowerShell terminal');
+  input(unavailable, "Write-Output ('OMUX-WSL-'+'RECOVERED')");
+  await waitFor('Receive input and output from the recovered pane', () => output(unavailable).includes('OMUX-WSL-RECOVERED'));
+  shortcut(unavailable.querySelector('textarea'), 'W');
+  await waitForPaneFocus(first, 'Return to the original PowerShell after closing the recovered tab');
+
   input(first, "function global:prompt { 'omux-check> ' }; $omuxWidth = $Host.UI.RawUI.WindowSize.Width; Write-Output ('OMUX-PS-'+'READY');\nWrite-Output ('OMUX-CWD-' + (Test-Path -LiteralPath 'omux-preview-probe.txt'))");
   await waitFor('Receive PowerShell output from a multiline paste in the project folder',
     () => output(first).includes('OMUX-PS-READY') && output(first).includes('OMUX-CWD-True') &&

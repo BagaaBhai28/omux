@@ -82,6 +82,7 @@
     pane.status.title = message;
     pane.status.classList.toggle('error', state === 'error');
     pane.retry.hidden = state !== 'error' && state !== 'exited';
+    pane.usePowerShell.hidden = state !== 'error' || !pane.model.profile.startsWith('wsl:');
   }
 
   async function startPane(pane) {
@@ -159,7 +160,19 @@
     close.setAttribute('aria-label', `Close ${shellName(model.profile)} pane`);
     close.setAttribute('aria-keyshortcuts', 'Control+Shift+W');
     close.title = 'Close active pane (Ctrl+Shift+W)';
-    header.append(title, paneMessage, pane.retry, close);
+    pane.usePowerShell = button('Use PowerShell', () => {
+      if (pane.usePowerShell.hidden) return;
+      model.profile = 'powershell';
+      element.dataset.profile = model.profile;
+      title.textContent = shellName(model.profile);
+      title.title = title.textContent;
+      close.setAttribute('aria-label', 'Close PowerShell pane');
+      save();
+      startPane(pane);
+      terminal.focus();
+    });
+    pane.usePowerShell.hidden = true;
+    header.append(title, paneMessage, pane.retry, pane.usePowerShell, close);
     element.append(header, view);
     element.addEventListener('focusin', () => selectPane(model.id));
     element.addEventListener('pointerdown', () => selectPane(model.id));

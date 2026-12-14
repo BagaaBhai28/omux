@@ -41,6 +41,8 @@ start the distribution once, then reopen the shell picker. Omux opens the
 translated project directory when the selected distribution can access it. With
 no project, or if Linux cannot open the directory, the shell starts in the
 distribution's home directory. Omux shows a message in the pane when it falls back.
+If a WSL shell fails to start, choose **Use PowerShell** in that pane to switch
+its saved profile and keep the tab or split.
 
 ### Keyboard shortcuts
 

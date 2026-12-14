@@ -38,11 +38,16 @@ New-Item -ItemType Directory -Path $project, $data | Out-Null
 Set-Content -LiteralPath (Join-Path $project 'omux-preview-probe.txt') -Value 'project directory check'
 $tab = [guid]::NewGuid().ToString()
 $pane = [guid]::NewGuid().ToString()
+$wslTab = [guid]::NewGuid().ToString()
+$wslPane = [guid]::NewGuid().ToString()
 @{
     version = 1
     folder = $project
     active = $tab
-    tabs = @(@{ id = $tab; active = $pane; tree = @{ id = $pane; profile = 'powershell' } })
+    tabs = @(
+        @{ id = $tab; active = $pane; tree = @{ id = $pane; profile = 'powershell' } }
+        @{ id = $wslTab; active = $wslPane; tree = @{ id = $wslPane; profile = "wsl:Omux missing $wslPane" } }
+    )
 } | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8NoBOM -LiteralPath $layout
 
 try {
