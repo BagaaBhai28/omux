@@ -7,7 +7,9 @@ const { createWSLProfiles, wslDistribution } = require('./wsl.cjs');
 function resolveShell(profile, env = process.env, exists = fs.existsSync) {
   const systemRoot = env.SystemRoot || 'C:\\Windows';
   if (profile === 'cmd') {
-    return { name: 'Command Prompt', file: path.win32.join(systemRoot, 'System32', 'cmd.exe'), args: ['/d'] };
+    const file = path.win32.join(systemRoot, 'System32', 'cmd.exe');
+    if (!exists(file)) throw new Error('Windows could not find cmd.exe. Restore Command Prompt, then choose Restart Shell.');
+    return { name: 'Command Prompt', file, args: ['/d'] };
   }
   const programFiles = env.ProgramW6432 || env.ProgramFiles || 'C:\\Program Files';
   const pwsh = path.win32.join(programFiles, 'PowerShell', '7', 'pwsh.exe');

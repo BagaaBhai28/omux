@@ -84,9 +84,9 @@ async function exerciseLayout(restoring, recovering) {
   await waitForPaneFocus(first, 'The previous-pane shortcut focuses and selects PowerShell');
   shortcut(first.querySelector('textarea'), 'PageDown');
   await waitForPaneFocus(second, 'The next-pane shortcut focuses and selects Command Prompt');
-  input(second, 'echo OMUX-^CMD');
-  await waitFor('Receive Command Prompt output', () => output(second).includes('OMUX-CMD'));
-  if (output(first).includes('OMUX-CMD')) throw new Error('Command Prompt output reached the PowerShell pane.');
+  input(second, 'if exist "omux-preview-probe.txt" echo OMUX-^CMD-^CWD');
+  await waitFor('Receive Command Prompt output from the project folder', () => output(second).includes('OMUX-CMD-CWD'));
+  if (output(first).includes('OMUX-CMD-CWD')) throw new Error('Command Prompt output reached the PowerShell pane.');
 
   const divider = find('.divider');
   divider.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
@@ -103,7 +103,7 @@ async function exerciseLayout(restoring, recovering) {
   input(second, 'exit 7');
   await waitFor('Keep the exited Command Prompt pane and its output visible',
     () => second.dataset.state === 'exited' && second.querySelector('.pane-status').textContent === 'Shell exited (7)' &&
-      output(second).includes('OMUX-CMD'));
+      output(second).includes('OMUX-CMD-CWD'));
   shortcut(find('#new-tab'), 'T');
   if (tabs().length !== 2 || panes().length !== 1) throw new Error('The new-tab shortcut did not create a tab.');
   shortcut(active().querySelector('textarea'), 'E');
