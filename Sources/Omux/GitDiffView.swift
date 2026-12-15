@@ -5,11 +5,17 @@ import SwiftUI
 struct GitDiffRequest: Identifiable {
     let id = UUID()
     let folder: URL
+    let workspaceID: UUID
     var file: URL?
 }
 
 struct GitDiffView: View {
     let request: GitDiffRequest
+    let terminal: TerminalSession?
+    let model: AppModel
+    @ViewState private var fileIndex: Int?
+    @ViewState private var publishing = false
+    @ViewState private var creatingPR = false
     @Environment(\.dismiss) private var dismiss
     @ViewState private var scope = Scope.unstaged
     @ViewState private var reload = UUID()
@@ -25,6 +31,7 @@ struct GitDiffView: View {
         let key: String
         let index: Int
         let context: String
+        let file: String?
     }
 
     private struct Note: Codable, Identifiable {
@@ -73,15 +80,32 @@ struct GitDiffView: View {
                 .fixedSize()
                 Button { reload = UUID() } label: { Image(systemName: "arrow.clockwise") }
                     .help("Refresh diff")
+                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+            }.padding(12)
+            Divider()
+            HStack(spacing: 10) {
+                Button("Commit…") { creatingPR = false; publishing = true }
+                Button("Draft PR…") { creatingPR = true; publishing = true }
+                Spacer()
                 Button("Review History") { showsHistory = true }
                 if let result, case .success(let diff) = result {
+                    Menu("Agent") {
+                        Button("Review notes…") {
+                            handoff("Address these review notes and test the changes", reviewText(for: diff))
+                        }.disabled(reviewText(for: diff).isEmpty)
+                        Button("Draft commit message…") {
+                            handoff("Draft a short commit summary and description", diff.text)
+                        }
+                        Button("Draft pull request…") {
+                            handoff("Draft a PR title, change summary, risks and test plan", diff.text)
+                        }
+                    }.disabled(diff.text.isEmpty)
                     Button("GitHub Review…") {
                         reviewDraft = reviewText(for: diff)
                         showsGitHubReview = true
                     }
                 }
-                Button("Done") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
+
             }
             .padding(14)
             Divider()
@@ -109,6 +133,7 @@ struct GitDiffView: View {
         .background(Palette.chrome)
         .frame(minWidth: 640, idealWidth: 850, minHeight: 380, idealHeight: 580)
         .task(id: LoadID(scope: scope, reload: reload)) {
+            fileIndex = nil
             result = nil
             let update = await Self.load(folder: request.folder, file: request.file, scope: scope)
             if !Task.isCancelled { result = update }
@@ -122,6 +147,9 @@ struct GitDiffView: View {
                 commentTarget = nil
             }
             Button("Cancel", role: .cancel) {}
+        }
+        .sheet(isPresented: $publishing, onDismiss: { reload = UUID() }) {
+            PublishChanges(repo: RepositoryActions(folder: request.folder), pr: creatingPR, model: model, workspace: request.workspaceID)
         }
         .sheet(isPresented: $showsHistory) { historyView }
         .sheet(isPresented: $showsGitHubReview) {
@@ -164,7 +192,7 @@ struct GitDiffView: View {
         var notes = reviewNotes.filter { $0.revision != target.key || $0.line != target.index }
         if !text.isEmpty {
             notes.insert(Note(revision: target.key, line: target.index, folder: request.folder.standardizedFileURL.path,
-                              file: request.file?.path, scope: scope.rawValue, context: String(target.context.prefix(500)),
+                              file: target.file, scope: scope.rawValue, context: String(target.context.prefix(500)),
                               text: String(text.prefix(4000)), modified: .now), at: 0)
         }
         persist(notes)
@@ -184,6 +212,11 @@ struct GitDiffView: View {
                                         scope.rawValue, diff.text].joined(separator: "\u{0}").utf8)).description
     }
 
+    private func handoff(_ instruction: String, _ context: String) {
+        AgentDraft.review(instruction, source: request.file?.lastPathComponent ?? scope.rawValue,
+                          context: context, terminal: terminal)
+    }
+
     private func reviewText(for diff: Diff) -> String {
         let key = revision(for: diff)
         return reviewNotes.filter { $0.revision == key }.sorted { $0.line < $1.line }.map { note in
@@ -191,21 +224,63 @@ struct GitDiffView: View {
         }.joined(separator: "\n\n")
     }
 
+    static func fileLabel(_ lines: [Substring], header: Int) -> String {
+        var removed: String?
+        for line in lines.dropFirst(header + 1) {
+            if line.hasPrefix("diff --git ") || line.hasPrefix("@@") { break }
+            if line.hasPrefix("--- a/") { removed = String(line.dropFirst(6)).trimmingCharacters(in: .controlCharacters) }
+            if line.hasPrefix("+++ b/") { return String(line.dropFirst(6)).trimmingCharacters(in: .controlCharacters) }
+            if line.hasPrefix("rename to ") || line.hasPrefix("copy to ") {
+                return String(line.dropFirst(line.hasPrefix("rename") ? 10 : 8))
+            }
+        }
+        return removed ?? String(lines[header]).components(separatedBy: " b/").last ?? String(lines[header])
+    }
+
     private func diffContent(_ diff: Diff) -> some View {
         let lines = Array(diff.text.split(separator: "\n", omittingEmptySubsequences: false))
+        let headers = lines.indices.filter { lines[$0].hasPrefix("diff --git ") }
+        func target(_ index: Int) -> CommentTarget {
+            let file = request.file?.path ?? headers.last(where: { $0 <= index }).map {
+                Self.fileLabel(lines, header: $0)
+            }
+            return CommentTarget(key: key, index: index, context: String(lines[index]), file: file)
+        }
+        let selected = fileIndex.flatMap { headers.contains($0) ? $0 : nil }
+        let visible = (selected ?? 0)..<(selected.flatMap { start in headers.first { $0 > start } } ?? lines.count)
         let key = revision(for: diff)
         let notes = reviewNotes.filter { $0.revision == key }.reduce(into: [Int: String]()) {
             $0[$1.line] = $1.text
         }
         return VStack(spacing: 0) {
+            if headers.count > 1 {
+                Picker("File", selection: $fileIndex) {
+                    Text("All files (\(headers.count))").tag(Int?.none)
+                    ForEach(headers, id: \.self) { index in
+                        Text(Self.fileLabel(lines, header: index)).tag(Optional(index))
+                    }
+                }.padding(10)
+            }
             ScrollView([.vertical, .horizontal]) {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(lines.indices, id: \.self) { index in
+                    ForEach(visible, id: \.self) { index in
                         let line = lines[index]
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(line.isEmpty ? " " : String(line))
-                                .foregroundStyle(lineColor(line))
-                                .fixedSize()
+                            HStack(spacing: 10) {
+                                Button {
+                                    commentText = notes[index] ?? ""
+                                    commentTarget = target(index)
+                                } label: {
+                                    Image(systemName: notes[index] == nil ? "plus.bubble" : "text.bubble.fill")
+                                }.buttonStyle(.plain).help("Comment on diff line \(index + 1)")
+                                Text(String(index + 1)).foregroundStyle(Palette.muted).frame(width: 48, alignment: .trailing)
+                                Text(verbatim: line.isEmpty ? " " : String(line))
+                                    .foregroundStyle(lineColor(line))
+                                    .fontWeight(line.hasPrefix("diff --git") ? .bold : .regular)
+                                    .fixedSize()
+                            }
+                            .padding(.vertical, line.hasPrefix("diff --git") ? 10 : 3)
+                            .background(line.hasPrefix("diff --git") ? Palette.selected : lineColor(line).opacity(line.first == "+" || line.first == "-" ? 0.10 : 0))
                             if let note = notes[index] {
                                 Label(note, systemImage: "text.bubble")
                                     .foregroundStyle(Palette.text)
@@ -215,21 +290,23 @@ struct GitDiffView: View {
                         .contextMenu {
                             Button(notes[index] == nil ? "Add Comment…" : "Edit Comment…") {
                                 commentText = notes[index] ?? ""
-                                commentTarget = CommentTarget(key: key, index: index, context: String(line))
+                                commentTarget = target(index)
                             }
                             if notes[index] != nil {
-                                Button("Remove Comment") { saveComment("", at: CommentTarget(key: key, index: index, context: "")) }
+                                Button("Remove Comment") { saveComment("", at: target(index)) }
                             }
                         }
                     }
                 }
-                .font(.system(size: 12, design: .monospaced))
+                .font(.system(size: 14, design: .monospaced))
                 .padding(12)
                 .textSelection(.enabled)
             }
+            .id(fileIndex)
             Divider()
             HStack {
-                if diff.truncated { Text("Showing the first 256 KB.").foregroundStyle(Palette.muted) }
+                MobileReviewShare(model: model, workspace: request.workspaceID, kind: "Changes", content: [[scope.rawValue, lines[visible].joined(separator: "\n"), diff.truncated ? "Partial" : ""]])
+                if diff.truncated { Text("First 256 KB").foregroundStyle(Palette.muted) }
                 Spacer()
                 if !notes.isEmpty {
                     Button("Copy Review") {
@@ -249,7 +326,7 @@ struct GitDiffView: View {
     private func lineColor(_ line: Substring) -> Color {
         if line.hasPrefix("@@") { return .cyan }
         if line.hasPrefix("+") && !line.hasPrefix("+++") { return .green }
-        if line.hasPrefix("-") && !line.hasPrefix("---") { return .red }
+        if line.hasPrefix("-") && !line.hasPrefix("---") { return Color(red: 1, green: 0.56, blue: 0.54) }
         return Palette.text
     }
 

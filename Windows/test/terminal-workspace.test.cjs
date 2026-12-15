@@ -341,10 +341,11 @@ test('locating a missing project keeps the saved workspace layout', async t => {
       fs.mkdirSync(originalFolder);
       const workspace = freshWorkspace(originalFolder);
       const tab = workspace.tabs[0];
-      const commandPrompt = { id: randomUUID(), profile: 'cmd' };
+      Object.assign(tab, { name: 'Build', order: 2, folder: originalFolder });
+      const commandPrompt = { id: randomUUID(), profile: process.platform === 'linux' ? 'sh' : 'cmd' };
       tab.tree = { axis: 'rows', ratio: 0.6, first: tab.tree, second: commandPrompt };
       tab.active = commandPrompt.id;
-      workspace.tabs.unshift(freshWorkspace(originalFolder).tabs[0]);
+      workspace.tabs.unshift({ ...freshWorkspace(originalFolder).tabs[0], name: 'Design', order: 5 });
       const file = path.join(dir, 'workspace-v1.json');
       saveWorkspace(file, workspace);
 
@@ -359,6 +360,7 @@ test('locating a missing project keeps the saved workspace layout', async t => {
       const owner = Object.assign(new EventEmitter(), { mainFrame: frame, isDestroyed: () => false });
       window.webContents = owner;
       let dialogOptions;
+      let phoneResets = 0;
       const stop = attachWorkspace({
         ipcMain: { handle: (name, handler) => handlers.set(name, handler) },
         dialog: {
@@ -368,17 +370,41 @@ test('locating a missing project keeps the saved workspace layout', async t => {
             return { canceled: false, filePaths: [selectedFolder] };
           }
         },
-        preview: {}, window, userData: dir
+        preview: {}, window, userData: dir,
+        phoneHost: () => ({ reset() { phoneResets++; }, stop() {} })
       });
       t.after(stop);
       const event = { sender: owner, senderFrame: frame };
       if (scenario === 'recreated before the picker opens') fs.mkdirSync(originalFolder);
-      const expected = { ...workspace, folder: selectedFolder };
+      const expected = {
+        ...workspace, folder: selectedFolder,
+        tabs: [workspace.tabs[0], { ...tab, folder: selectedFolder }]
+      };
       assert.deepEqual(await handlers.get('workspace:open')(event), expected);
       assert.deepEqual(handlers.get('workspace:read')(event), expected);
       assert.deepEqual(loadWorkspace(file), { workspace: expected, recovery: null });
+      assert.equal(phoneResets, 1);
       assert.equal(dialogOptions.title, 'Locate Project Folder');
       assert.equal(dialogOptions.defaultPath, undefined);
     });
   }
+});
+
+test('workspace names and order survive a layout save', t => {
+  const folder = temporary(t);
+  const file = path.join(folder, 'workspace.json');
+  const layout = freshWorkspace(folder);
+  layout.tabs[0].name = '  Build\n  ';
+  layout.tabs.unshift({ ...freshWorkspace(folder).tabs[0], name: 'Design' });
+  saveWorkspace(file, layout);
+  assert.deepEqual(loadWorkspace(file).workspace.tabs.map(tab => tab.name), ['Design', 'Build']);
+});
+
+test('only explicit workspace pins survive layout validation', () => {
+  const layout = freshWorkspace();
+  layout.tabs[0].pinned = true;
+  layout.tabs.push({...freshWorkspace().tabs[0], pinned: 'false'});
+  const restored = validateWorkspace(JSON.parse(JSON.stringify(layout)), null);
+  assert.equal(restored.tabs[0].pinned, true);
+  assert.equal(restored.tabs[1].pinned, undefined);
 });

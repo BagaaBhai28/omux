@@ -4,6 +4,7 @@ import SwiftUI
 struct CommandPaletteView: View {
     let model: AppModel
     let run: (@escaping () -> Void) -> Void
+    @ViewState private var projectActions: [ProjectAction] = []
     @ViewState private var query = ""
     @ViewState private var selection = 0
     @ViewState private var terminalMatches: [Entry] = []
@@ -38,6 +39,8 @@ struct CommandPaletteView: View {
             command("Open Folder…", shortcuts.label(for: .openFolder), icon: "folder", action: model.chooseFolder),
             command("Edit Workspace Details…", shortcuts.label(for: .editWorkspaceDetails), icon: "pencil", action: model.editWorkspaceDetails),
             command("Git Changes…", nil, icon: "arrow.triangle.branch") { model.showGitDiff() },
+            command("GitHub Issues…", nil, icon: "circle.circle") { model.issueSource = .github },
+            command("Omnix Work…", nil, icon: "checklist") { model.issueSource = .omnix },
             command("Open Omnix Task…", nil, icon: "checklist") { model.showsOmnixTaskHandoff = true },
             command("Pull Request Status…", nil, icon: "arrow.triangle.pull") { model.workspaceForPullRequest = workspace },
             command("New Terminal Tab", shortcuts.label(for: .newTerminalTab), icon: "terminal") { model.addTab(.terminal, to: pane, workspace: workspace) },
@@ -74,6 +77,14 @@ struct CommandPaletteView: View {
                 command("Previous Tab", shortcuts.label(for: .previousTab), icon: "arrow.left") { model.cycleTab(by: -1) },
                 command("Next Tab", shortcuts.label(for: .nextTab), icon: "arrow.right") { model.cycleTab(by: 1) }
             ]
+        }
+        if workspace.connection == nil, case .terminal(let terminal) = pane.active.content, terminal.isRunning {
+            actions.append(command("Claude Code Teams…", nil, icon: "person.3") {
+                ProjectAction(name: "Claude Code Teams", command: "env CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1 claude --teammate-mode in-process").review(in: terminal)
+            })
+            for item in projectActions {
+                actions.append(command("Project · " + item.name, nil, icon: "terminal") { item.review(in: terminal) })
+            }
         }
         if let browser = model.activeBrowser {
             actions.append(command("Focus Browser Address", "⌘L", icon: "magnifyingglass", action: model.focusBrowserAddress))
@@ -158,6 +169,9 @@ struct CommandPaletteView: View {
         .foregroundStyle(Palette.text)
         .background(Palette.chrome)
         .frame(width: 500)
+        .task(id: model.active.id) {
+            projectActions = model.active.connection == nil ? ProjectAction.load(in: model.active.folder) : []
+        }
         .task(id: query) {
             guard model.searchesTerminals else { return }
             terminalMatches = []

@@ -158,6 +158,16 @@ function createLocalPreview({ window, session, WebContentsView }) {
       if (!url) throw new Error('Enter a local address such as localhost:3000 or https://localhost:8443.');
       load(url.href);
     },
+    async pick() {
+      const contents = view?.webContents;
+      if (!contents || state !== 'ready' || !loopbackURL(contents.getURL())) return null;
+      const generation = navigation;
+      const script = await require('node:fs/promises').readFile(require('node:path').join(__dirname,'DesignPicker.txt'),'utf8');
+      if (contents !== view?.webContents || generation !== navigation || !loopbackURL(contents.getURL())) return null;
+      const result = await contents.executeJavaScriptInIsolatedWorld(1001, [{code:'(async()=>{'+script+'})()'}]);
+      if (contents !== view?.webContents || generation !== navigation || !loopbackURL(contents.getURL())) return null;
+      return typeof result === 'string' && result.length <= 32768 ? result : null;
+    },
     reload() { if (address) load(address); },
     close() {
       if (disposeView() && !owner.isDestroyed()) owner.focus();
