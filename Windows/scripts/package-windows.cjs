@@ -72,9 +72,20 @@ async function packageWindows() {
 
     const app = path.join(payload, 'resources/app');
     await fs.mkdir(app, { recursive: true });
-    await fs.writeFile(path.join(app, 'package.json'), JSON.stringify({ name: 'omux', productName: 'Omux', version, main: 'dist/main.cjs' }));
+    await fs.writeFile(path.join(app, 'package.json'), JSON.stringify({ name: 'omux', productName: 'Omux', version, managed:!!process.env.OMUX_MANAGED_LAYOUT,updateKey:process.env.OMUX_UPDATE_PUBLIC_KEY || '', main: 'dist/main.cjs' }));
     await fs.cp(path.join(root, 'dist'), path.join(app, 'dist'), { recursive: true });
     await fs.copyFile(path.resolve(root, '../LICENSE'), path.join(app, 'LICENSE'));
+    const node = process.env.OMUX_WINDOWS_NODE || path.join(root,'node_modules/node-win-x64/bin/node.exe');
+    await requireX64(node);
+    await fs.copyFile(node, path.join(payload, 'resources/omux-node.exe'));
+    const helper = path.join(payload, 'resources/omux-network.exe');
+    const go = spawnSync('go', ['build', '-trimpath', '-ldflags=-s -w', '-o', helper, '.'], {
+      cwd:path.resolve(root,'../NetworkHelper'), env:{...process.env, GOOS:'windows', GOARCH:'amd64', CGO_ENABLED:'0'},
+      windowsHide:true, stdio:'inherit'
+    });
+    if (go.status !== 0) throw go.error || Error('Could not build the Windows private network helper.');
+    await requireX64(helper);
+    await fs.copyFile(path.resolve(root,'../Sources/OmuxSessions/Resources/OmnixAccount.json'),path.join(app,'dist/OmnixAccount.json'));
     const pty = path.join(root, 'node_modules/node-pty');
     const native = path.join(app, 'node_modules/node-pty');
     for (const file of ['package.json', 'LICENSE', 'lib', 'prebuilds/win32-x64']) {
@@ -86,6 +97,10 @@ async function packageWindows() {
     await requireX64(path.join(native, 'prebuilds/win32-x64/conpty/conpty.dll'));
     await requireX64(path.join(native, 'prebuilds/win32-x64/conpty/OpenConsole.exe'));
 
+    if (process.env.OMUX_MANAGED_LAYOUT) {
+      await fs.cp(payload, process.env.OMUX_MANAGED_LAYOUT, {recursive:true,force:false,errorOnExist:true});
+      return;
+    }
     const manifest = path.join(scratch, 'uninstall.nsh');
     await fs.writeFile(manifest, (await uninstallEntries(payload)).join('\n') + '\n');
     const output = path.join(scratch, filename);

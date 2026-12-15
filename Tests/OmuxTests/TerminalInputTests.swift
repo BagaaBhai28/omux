@@ -126,6 +126,8 @@ private func drainMainQueue() async {
     terminal.mouseDragged(with: try event(.leftMouseDragged, x: 120))
     terminal.mouseUp(with: try event(.leftMouseUp, x: 120))
     #expect(terminal.selection.getSelectedText().contains("Local selection"))
+    terminal.dataReceived(slice: Array(" streaming update".utf8)[...])
+    #expect(terminal.selectionActive)
     #expect(reported.isEmpty)
 
     terminal.mouseDown(with: try event(.leftMouseDown, x: 24, clicks: 2))

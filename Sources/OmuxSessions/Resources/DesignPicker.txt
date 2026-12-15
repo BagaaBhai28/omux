@@ -1,0 +1,54 @@
+if (!['http:', 'https:'].includes(location.protocol) ||
+    !/^(localhost|\[::1\]|127(?:\.\d+){3})$/.test(location.hostname)) return null;
+return await new Promise(resolve => {
+  const box = document.createElement('div');
+  box.style.cssText = 'pointer-events:none;position:fixed;z-index:2147483647;border:2px solid #368eff;background:#368eff18;box-sizing:border-box';
+  document.documentElement.append(box);
+  const timer = setTimeout(()=>finish(null),30000);
+  function finish(value) {
+    clearTimeout(timer);
+    box.remove();
+    window.removeEventListener('pointermove',move,true);
+    window.removeEventListener('keydown',key,true);
+    window.removeEventListener('click',pick,true);
+    resolve(value);
+  }
+  function key(event) { if (event.key === 'Escape') finish(null); }
+  function move(event) {
+    if (!(event.target instanceof Element)) return;
+    const {x,y,width,height} = event.target.getBoundingClientRect();
+    Object.assign(box.style,{left:x+'px',top:y+'px',width:width+'px',height:height+'px'});
+  }
+  function pick(event) {
+    if (!event.isTrusted) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    const el = event.target;
+    if (!(el instanceof HTMLElement) || el.isContentEditable ||
+        el.closest('input,textarea,select,script,iframe,[contenteditable]')) return finish(null);
+    const parts = [];
+    for (let n=el; n; n=n.parentElement) {
+      if (n.id && document.querySelectorAll('#'+CSS.escape(n.id)).length===1) {
+        parts.unshift('#'+CSS.escape(n.id)); break;
+      }
+      const pos = n.parentElement ? Array.from(n.parentElement.children).indexOf(n)+1 : 1;
+      parts.unshift(n.localName+':nth-child('+pos+')');
+    }
+    box.remove();
+    const clone=el.cloneNode(true);
+    clone.querySelectorAll('script,style,iframe,input,textarea,select,[contenteditable],object,embed').forEach(node=>node.remove());
+    for (const node of [clone,...clone.querySelectorAll('*')]) {
+      for (const attr of Array.from(node.attributes)) {
+        if (!['class','id','role','type','aria-label','alt'].includes(attr.name)) node.removeAttribute(attr.name);
+      }
+    }
+    const style=getComputedStyle(el);
+    const keys=['display','position','width','height','padding','margin','gap','align-items','justify-content',
+      'font-family','font-size','font-weight','line-height','letter-spacing','color','background-color','border','border-radius','box-shadow'];
+    finish('Selector: '+parts.join(' > ')+'\n\n'+clone.outerHTML.slice(0,16384)+'\n\n'+
+      keys.map(k=>k+': '+style.getPropertyValue(k)+';').join('\n'));
+  }
+  window.addEventListener('pointermove',move,true);
+  window.addEventListener('keydown',key,true);
+  window.addEventListener('click',pick,true);
+});

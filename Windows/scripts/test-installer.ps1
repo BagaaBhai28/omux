@@ -40,16 +40,21 @@ $layout = Join-Path $data 'workspace-v1.json'
 $backup = "$layout.bak"
 $report = Join-Path (Split-Path $Installer) 'windows-verification.json'
 
-function Test-InstalledPreview([string]$Executable, [string]$Record, [string]$DataPath, [string]$LogName = $Record) {
+function Invoke-InstalledPreview([string]$Executable, [string]$LogName, [string]$DataPath) {
     $env:OMUX_USER_DATA_DIR = $DataPath
     $program = Start-Process -FilePath $Executable -ArgumentList '--verify-preview' -PassThru `
         -RedirectStandardOutput "$directory/$LogName.out.log" -RedirectStandardError "$directory/$LogName.err.log"
     if (-not $program.WaitForExit(120000)) {
         taskkill.exe /F /T /PID $program.Id
-        throw "The installed app did not finish $Record in 120 seconds."
+        throw "The installed app did not finish $LogName in 120 seconds."
     }
-    if ($program.ExitCode -ne 0 -or -not (Test-Path (Join-Path $DataPath $Record))) {
-        throw "The installed app failed $Record (exit $($program.ExitCode))."
+    $program.ExitCode
+}
+
+function Test-InstalledPreview([string]$Executable, [string]$Record, [string]$DataPath, [string]$LogName = $Record) {
+    $exitCode = Invoke-InstalledPreview $Executable $LogName $DataPath
+    if ($exitCode -ne 0 -or -not (Test-Path (Join-Path $DataPath $Record))) {
+        throw "The installed app failed $Record (exit $exitCode)."
     }
     if (@(Get-CimInstance Win32_Process -Filter "Name = 'Omux.exe'" | Where-Object { $_.ExecutablePath -eq $Executable }).Count) {
         throw "Omux processes remain after $Record."
@@ -102,11 +107,36 @@ function Get-RegisteredPreview([string]$InstallPath, [string]$Version) {
 }
 
 function Uninstall-Preview([string]$InstallPath) {
+    # Allow the host to release ConPTY after the last preview client exits.
+    $hostPath = Join-Path $InstallPath 'resources/omux-node.exe'
+    $deadline = [DateTime]::UtcNow.AddSeconds(8)
+    while (Get-Process -Name 'omux-node' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $hostPath }) {
+        if ([DateTime]::UtcNow -ge $deadline) { throw 'Terminal helper still active after explicit shutdown.' }
+        Start-Sleep -Milliseconds 200
+    }
     $uninstaller = Join-Path $InstallPath 'Uninstall Omux.exe'
     $uninstall = Start-Process -FilePath $uninstaller -ArgumentList '/S' -PassThru -Wait
     if ($uninstall.ExitCode -ne 0 -or (Test-Path $shortcut) -or (Test-Path $registry) -or
         (Test-Path -LiteralPath (Join-Path $InstallPath 'Omux.exe'))) {
         throw 'Uninstall did not remove the installed app and its per-user entries.'
+    }
+}
+
+function Get-ComparableLayout($Workspace) {
+    [ordered]@{
+        version = $Workspace.version
+        folder = $Workspace.folder
+        active = $Workspace.active
+        tabs = @(foreach ($tab in $Workspace.tabs) {
+            [ordered]@{
+                id = $tab.id
+                active = $tab.active
+                tree = $tab.tree
+                name = $tab.name
+                folder = $tab.folder
+                pinned = $tab.pinned
+            }
+        })
     }
 }
 
@@ -147,11 +177,18 @@ function Test-PreviewUpgrade([string]$Name, [switch]$LeaveStaleVersion) {
         $restored = Test-InstalledPreview $upgraded 'restore-check.json' $upgradeData "$Name-restored"
         if (-not $restored.restored -or $restored.recovered) { throw 'The upgraded app did not restore the saved layout.' }
 
-        $phase = 'upgraded uninstall'
-        Uninstall-Preview $upgradeInstall
+        # The renderer can add tab ordering metadata on first launch. Compare the restored layout itself.
         $after = Get-Content -LiteralPath $upgradeLayout -Raw | ConvertFrom-Json
-        if (($after | ConvertTo-Json -Depth 32 -Compress) -ne ($saved | ConvertTo-Json -Depth 32 -Compress)) {
-            throw 'The upgraded launch or uninstall changed the saved workspace.'
+        if (((Get-ComparableLayout $after) | ConvertTo-Json -Depth 32 -Compress) -ne
+            ((Get-ComparableLayout $saved) | ConvertTo-Json -Depth 32 -Compress)) {
+            throw 'The upgraded app changed the saved project or terminal layout.'
+        }
+
+        $phase = 'upgraded uninstall'
+        $restoredHash = (Get-FileHash -LiteralPath $upgradeLayout).Hash
+        Uninstall-Preview $upgradeInstall
+        if ((Get-FileHash -LiteralPath $upgradeLayout).Hash -ne $restoredHash) {
+            throw 'Uninstall changed the restored workspace.'
         }
     } catch {
         throw "$Name, ${phase}: $($_.Exception.Message)"
@@ -185,6 +222,49 @@ try {
     $env:OMUX_VERIFY_RECOVERY = '1'
     $recovered = Test-InstalledPreview $executable 'recover-check.json' $data
     if (-not $recovered.restored -or -not $recovered.recovered) { throw 'Expected recovery from the previous workspace layout.' }
+
+    # Leave one local shell in the workspace so the failure also exercises native shutdown.
+    $failureData = Join-Path $directory 'Startup Failure Data'
+    New-Item -ItemType Directory -Path $failureData | Out-Null
+    $tab = [guid]::NewGuid().ToString()
+    $pane = [guid]::NewGuid().ToString()
+    $missingPane = [guid]::NewGuid().ToString()
+    $missingProfile = "wsl:Omux missing $missingPane"
+    @{
+        version = 1
+        folder = $project
+        active = $tab
+        tabs = @(@{
+            id = $tab
+            active = $pane
+            tree = @{
+                axis = 'columns'
+                ratio = 0.5
+                first = @{ id = $pane; profile = 'powershell' }
+                second = @{ id = $missingPane; profile = $missingProfile }
+            }
+        })
+    } | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8NoBOM -LiteralPath (Join-Path $failureData 'workspace-v1.json')
+    $env:OMUX_VERIFY_RECOVERY = '0'
+    $failureExit = Invoke-InstalledPreview $executable 'startup-failure' $failureData
+    $failureError = Get-Content -LiteralPath "$directory/startup-failure.err.log" -Raw
+    $failureOutput = Get-Content -LiteralPath "$directory/startup-failure.out.log" -Raw
+    if ($failureExit -ne 1 -or (Test-Path -LiteralPath (Join-Path $failureData 'restore-check.json'))) {
+        throw "Expected the unavailable shell to fail the smoke test (exit $failureExit)."
+    }
+    if ($failureError -notlike "*Shell startup failed for $missingProfile.*This WSL distribution is unavailable*") {
+        throw 'The startup failure log did not identify the failed shell and its error.'
+    }
+    if ($failureOutput -notlike '*All terminals closed.*') {
+        throw 'The app did not complete terminal shutdown after the startup failure.'
+    }
+    Write-Host '[Omux installer check] Startup failure reported and terminals closed.'
+    $env:OMUX_USER_DATA_DIR = $data
+
+    if (@(Get-CimInstance Win32_Process -Filter "Name = 'Omux.exe'" | Where-Object { $_.ExecutablePath -eq $executable }).Count) {
+        throw 'Omux processes remain after the installed app exits.'
+    }
+
     Uninstall-Preview $install
     if (-not (Test-Path -LiteralPath $layout) -or -not (Test-Path -LiteralPath $backup)) { throw 'Uninstall removed workspace data.' }
     $upgrade = $null
@@ -215,6 +295,7 @@ try {
         electron = $first.electron; installed = $true; restored = $true; uninstalled = $true
         recoveredWorkspace = $recovered.recovered
         localWebPreview = $first.localPreview
+        startupFailureVerified = $true
         preservedWorkspace = $true; signing = (Get-AuthenticodeSignature -FilePath $Installer).Status.ToString()
         installer = (Split-Path -Leaf $Installer); sha256 = $candidateHash
         upgrade = $upgrade
