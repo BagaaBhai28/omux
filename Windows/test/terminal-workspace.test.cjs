@@ -405,6 +405,7 @@ test('workspace IPC reports recovery, rejects other windows and frames, and pres
   const dir = temporary(t);
   const file = path.join(dir, 'workspace-v1.json');
   const previous = freshWorkspace(path.join(dir, 'Previous project'));
+  fs.mkdirSync(previous.folder);
   saveWorkspace(file, previous);
   saveWorkspace(file, freshWorkspace());
   fs.writeFileSync(file, '{');
@@ -435,7 +436,9 @@ test('workspace IPC reports recovery, rejects other windows and frames, and pres
   assert.equal(await handlers.get('workspace:open')(event), null);
   assert.deepEqual(read(event), original);
   pickerResult = { canceled: false, filePaths: [dir] };
-  assert.equal((await handlers.get('workspace:open')(event)).folder, dir);
+  const opened = await handlers.get('workspace:open')(event);
+  assert.equal(opened.folder, dir);
+  assert.notEqual(opened.tabs[0].id, previous.tabs[0].id);
   assert.deepEqual(loadWorkspace(file), { workspace: read(event), recovery: null });
   assert.equal(read(event).recovery, undefined);
   await stop();
@@ -443,6 +446,63 @@ test('workspace IPC reports recovery, rejects other windows and frames, and pres
   assert.equal(await handlers.get('workspace:open')(event), null);
   window.emit('closed');
   assert.equal(handlers.size, 0);
+});
+
+test('locating a missing project keeps the saved workspace layout', async t => {
+  for (const scenario of ['moved project', 'recreated before the picker opens', 'recreated while the picker is open']) {
+    await t.test(scenario, async t => {
+      const dir = temporary(t);
+      const originalFolder = path.join(dir, 'Original project');
+      fs.mkdirSync(originalFolder);
+      const workspace = freshWorkspace(originalFolder);
+      const tab = workspace.tabs[0];
+      Object.assign(tab, { name: 'Build', order: 2, folder: originalFolder });
+      const commandPrompt = { id: randomUUID(), profile: process.platform === 'linux' ? 'sh' : 'cmd' };
+      tab.tree = { axis: 'rows', ratio: 0.6, first: tab.tree, second: commandPrompt };
+      tab.active = commandPrompt.id;
+      workspace.tabs.unshift({ ...freshWorkspace(originalFolder).tabs[0], name: 'Design', order: 5 });
+      const file = path.join(dir, 'workspace-v1.json');
+      saveWorkspace(file, workspace);
+
+      const moved = scenario === 'moved project';
+      const selectedFolder = moved ? path.join(dir, 'Moved project') : originalFolder;
+      if (moved) fs.renameSync(originalFolder, selectedFolder);
+      else fs.rmdirSync(originalFolder);
+
+      const handlers = new Map();
+      const window = new EventEmitter();
+      const frame = { url: APP_URL };
+      const owner = Object.assign(new EventEmitter(), { mainFrame: frame, isDestroyed: () => false });
+      window.webContents = owner;
+      let dialogOptions;
+      let phoneResets = 0;
+      const stop = attachWorkspace({
+        ipcMain: { handle: (name, handler) => handlers.set(name, handler) },
+        dialog: {
+          async showOpenDialog(_window, options) {
+            dialogOptions = options;
+            if (scenario === 'recreated while the picker is open') fs.mkdirSync(originalFolder);
+            return { canceled: false, filePaths: [selectedFolder] };
+          }
+        },
+        preview: {}, window, userData: dir,
+        phoneHost: () => ({ reset() { phoneResets++; }, stop() {} })
+      });
+      t.after(stop);
+      const event = { sender: owner, senderFrame: frame };
+      if (scenario === 'recreated before the picker opens') fs.mkdirSync(originalFolder);
+      const expected = {
+        ...workspace, folder: selectedFolder,
+        tabs: [workspace.tabs[0], { ...tab, folder: selectedFolder }]
+      };
+      assert.deepEqual(await handlers.get('workspace:open')(event), expected);
+      assert.deepEqual(handlers.get('workspace:read')(event), expected);
+      assert.deepEqual(loadWorkspace(file), { workspace: expected, recovery: null });
+      assert.equal(phoneResets, 1);
+      assert.equal(dialogOptions.title, 'Locate Project Folder');
+      assert.equal(dialogOptions.defaultPath, undefined);
+    });
+  }
 });
 
 test('workspace names and order survive a layout save', t => {

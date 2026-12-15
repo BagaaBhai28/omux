@@ -1063,7 +1063,7 @@
       for (const pane of panes.values()) disposePane(pane.model);
       alerts.length = back.length = forward.length = 0;
       workspace = next;
-      workspace.tabs[0].order = 0;
+      workspace.tabs[0].order ??= 0;
       projects.clear();
       delete byId('folder').dataset.folder;
       recoveryNotice.hidden = true;

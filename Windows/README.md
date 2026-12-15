@@ -62,7 +62,9 @@ In Web Preview, open a local page and click **Pick** to inspect an element. Revi
 4. Click a pane to focus it. Drag the divider or focus it and use the arrow keys
   to resize. Use `Ctrl+C` to interrupt the active command and `Ctrl+V` to paste.
 5. An exited pane keeps its output visible. Use **Restart Shell** to open a fresh
-  shell. If a saved project folder is missing, use **Open Folder…** to recover.
+  shell. If a saved project folder is missing, use **Open Folder…** and choose
+  its new or restored location. Omux opens fresh shells in your saved tabs and
+  splits using their original shell profiles.
 
 Select a workspace and use **Rename**, **Move up** or **Move down** in the sidebar. Names and order persist locally. Rows show the project path, available Git details and activity. A running pane shows **Idle** after 15 seconds without activity. A quiet process can still be working. New tabs use the repository or folder name with a number for duplicates. Use **Add folder** for another project. Closing a live shell asks for confirmation even when it appears idle. Select text and press Ctrl+C to copy. Hold Shift while selecting if an agent captures the mouse.
 

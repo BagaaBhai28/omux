@@ -13,6 +13,7 @@ function attachWorkspace({ ipcMain, dialog, window, userData, preview, phoneHost
   const phone = phoneHost?.({ window, dialog, userData, terminals, folder: id => terminals.directory(id) ?? workspace.folder ?? require('node:os').homedir() });
   stop.phone = phone;
   stop.hasLive = terminals.hasLive;
+  let needsProjectLocation = workspace.folder !== null && !isDirectory(workspace.folder);
   let choosingFolder = false;
   let stopping = false;
   stop.canDetach = !!sessionRuntime;
@@ -92,14 +93,18 @@ function attachWorkspace({ ipcMain, dialog, window, userData, preview, phoneHost
       if (choosingFolder || stopping) return null;
       choosingFolder = true;
       try {
-        const options = { title: 'Open Project Folder', properties: ['openDirectory'] };
-        if (workspace.folder && isDirectory(workspace.folder)) options.defaultPath = workspace.folder;
+        needsProjectLocation ||= workspace.folder !== null && !isDirectory(workspace.folder);
+        const options = {
+          title: needsProjectLocation ? 'Locate Project Folder' : 'Open Project Folder',
+          properties: ['openDirectory']
+        };
+        if (workspace.folder && !needsProjectLocation) options.defaultPath = workspace.folder;
         const { canceled, filePaths } = await dialog.showOpenDialog(window, options);
         if (canceled || stopping || owner.isDestroyed()) return null;
         const [folder] = filePaths;
         const unavailableFolder = 'That folder is unavailable. Choose another folder.';
         if (!folder || !isDirectory(folder)) throw new Error(unavailableFolder);
-        if (folder === workspace.folder) return null;
+        if (folder === workspace.folder && !needsProjectLocation) return null;
         if (terminals.hasLive()) {
           const choice = await dialog.showMessageBox(window, {
             type: 'question', message: 'Open another project folder?',
@@ -109,10 +114,16 @@ function attachWorkspace({ ipcMain, dialog, window, userData, preview, phoneHost
           if (choice.response !== 1 || stopping || owner.isDestroyed()) return null;
           if (!isDirectory(folder)) throw new Error(unavailableFolder);
         }
-        const next = saveWorkspace(file, freshWorkspace(folder));
+        const next = needsProjectLocation ? {
+          ...workspace,
+          folder,
+          tabs: workspace.tabs.map(tab => tab.folder === workspace.folder ? { ...tab, folder } : tab)
+        } : freshWorkspace(folder);
+        workspace = saveWorkspace(file, next);
+        if (workspace.tabs.some(tab => tab.folder === folder)) permitted.add(folder);
         phone?.reset();
         terminals.closeAll();
-        workspace = next;
+        needsProjectLocation = false;
         recovery = null;
         return workspace;
       } finally {
