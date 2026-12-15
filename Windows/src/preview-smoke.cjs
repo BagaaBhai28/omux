@@ -158,6 +158,33 @@ async function exerciseLayout(restoring, recovering) {
   await waitFor('Receive Command Prompt output from the project folder', () => output(second).includes('OMUX-CMD-CWD'));
   if (output(first).includes('OMUX-CMD-CWD')) throw new Error('Command Prompt output reached the PowerShell pane.');
 
+  shortcut(second.querySelector('textarea'), 'E');
+  await waitFor('Start a Command Prompt pane below the selected terminal', () =>
+    panes().length === 3 && find('.split.columns .split.rows') && active() === panes()[2] &&
+      active().dataset.state === 'running');
+  const nested = active();
+  input(nested, 'echo OMUX-NESTED-^CMD');
+  await waitFor('Receive output from the nested shell before closing its pane', () =>
+    nested.dataset.state === 'running' && output(nested).includes('OMUX-NESTED-CMD'));
+  shortcut(nested.querySelector('textarea'), 'W');
+  await waitFor('Show the close confirmation', () => find('#protect').open);
+  find('#protect button[value="cancel"]').click();
+  await waitForPaneFocus(nested, 'Cancelling keeps the current nested pane focused');
+  if (panes().length !== 3 || nested.dataset.state !== 'running') {
+    throw new Error('Cancelling close removed a running pane.');
+  }
+  shortcut(nested.querySelector('textarea'), 'W');
+  await waitFor('Show the close confirmation again', () => find('#protect').open);
+  find('#protect button[value="end"]').click();
+  await waitForPaneFocus(second, 'Closing the nested pane returns focus to its surviving sibling');
+  if (panes().length !== 2 || panes()[0] !== first || panes()[1] !== second ||
+      find('.split.rows') || !output(second).includes('OMUX-CMD')) {
+    throw new Error('Closing the nested pane did not preserve the two original shells and their split.');
+  }
+  input(second, 'echo OMUX-AFTER-NESTED-^CLOSE');
+  await waitFor('Send input to the original Command Prompt after closing the nested pane', () =>
+    output(second).includes('OMUX-AFTER-NESTED-CLOSE'));
+
   const divider = find('.divider');
   divider.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
   await waitFor('Save the resized divider', async () => (await window.omux.workspace.load()).tabs[0].tree.ratio === 0.55);

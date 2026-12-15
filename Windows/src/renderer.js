@@ -860,15 +860,24 @@
   }
 
   function removePane(tab, id) {
+    let adjacentPane;
     function remove(tree) {
       if (tree.id) return tree.id === id ? null : tree;
       const first = remove(tree.first);
       const second = remove(tree.second);
-      return first && second ? { ...tree, first, second } : first ?? second;
+      if (!first) {
+        adjacentPane = leaves(second)[0];
+        return second;
+      }
+      if (!second) {
+        adjacentPane = leaves(first).at(-1);
+        return first;
+      }
+      return { ...tree, first, second };
     }
     disposePane({ id });
     tab.tree = remove(tab.tree);
-    if (tab.active === id) tab.active = leaves(tab.tree)[0].id;
+    if (tab.active === id) tab.active = adjacentPane.id;
     render();
     save();
   }
