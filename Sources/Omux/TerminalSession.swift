@@ -66,6 +66,18 @@ final class ShellView: LocalProcessTerminalView {
     private var applyingReplay = false
     private var pendingTerminalClick: NSEvent?
     private var selectsLocalText = false
+    private var selectionAtRelease: String?
+
+    override func copy(_ sender: Any) {
+        guard selection.active, let text = selectionAtRelease ?? getSelection(), !text.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    override func selectionChanged(source: Terminal) {
+        selectionAtRelease = nil
+        super.selectionChanged(source: source)
+    }
 
     func handleShiftReturn(_ event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection([.shift, .control, .option, .command])
@@ -95,6 +107,11 @@ final class ShellView: LocalProcessTerminalView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        if window != nil {
+            let enabled = UserDefaults.standard.bool(forKey: "OmuxMetalRenderer")
+            do { try setUseMetal(enabled) }
+            catch { NSLog("Omux: Metal unavailable, using standard terminal rendering.") }
+        }
         if acceptsLocalAttachments {
             registerForDraggedTypes(TerminalAttachments.dragTypes)
         }
@@ -173,7 +190,14 @@ final class ShellView: LocalProcessTerminalView {
             onOutput?([])
             return
         }
-        super.dataReceived(slice: slice)
+        if selection.active {
+            // SwiftTerm clears selections on every feed when mouse reporting is enabled.
+            let snapshot = selectionAtRelease
+            withLocalSelection { super.dataReceived(slice: slice) }
+            if selection.active { selectionAtRelease = snapshot }
+        } else {
+            super.dataReceived(slice: slice)
+        }
         onOutput?(slice)
     }
 
@@ -181,6 +205,8 @@ final class ShellView: LocalProcessTerminalView {
         onFocus?()
         pendingTerminalClick = nil
         selectsLocalText = false
+        selectionAtRelease = nil
+        NSCursor.iBeam.set()
         guard allowMouseReporting, getTerminal().mouseMode != .off,
               !event.modifierFlags.contains(.option) else {
             super.mouseDown(with: event)
@@ -213,6 +239,10 @@ final class ShellView: LocalProcessTerminalView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        defer {
+            NSCursor.arrow.set()
+            if selection.active { selectionAtRelease = getSelection() }
+        }
         if let down = pendingTerminalClick {
             pendingTerminalClick = nil
             super.mouseDown(with: down)
@@ -232,7 +262,7 @@ final class ShellView: LocalProcessTerminalView {
     }
 
     override func linefeed(source: Terminal) {
-        if !(selectsLocalText && selection.active) { super.linefeed(source: source) }
+        if !selection.active { super.linefeed(source: source) }
     }
 }
 
@@ -502,8 +532,9 @@ final class TerminalSession: Identifiable, @preconcurrency LocalProcessTerminalV
 
     var hasRunningWork: Bool {
         guard isRunning else { return false }
-        if connection != nil || startsWithCommand { return true }
-        guard let pid = processID, let shellInfo = Self.processInfo(pid) else { return false }
+        if connection != nil || startsWithCommand || view.codexActive ||
+            activity == .working || activity == .blocked { return true }
+        guard let pid = processID, let shellInfo = Self.processInfo(pid) else { return true }
         if let foreground = pid_t(exactly: shellInfo.e_tpgid), foreground > 0,
            shellInfo.e_tpgid != shellInfo.pbi_pgid, kill(-foreground, 0) == 0 {
             return true
@@ -522,7 +553,7 @@ final class TerminalSession: Identifiable, @preconcurrency LocalProcessTerminalV
         }
         return children.prefix(max(0, Int(count))).contains { child in
             guard let info = Self.processInfo(child) else { return false }
-            return info.e_tdev == shellInfo.e_tdev
+            return info.pbi_ppid == UInt32(pid)
         }
     }
 

@@ -8,6 +8,72 @@ final class WorkspaceServices {
     let terminalHelper: URL?
     let sessions = SessionHub()
     let mobileAccess: RemoteSessionHost
+    struct Receipt: Codable, Identifiable {
+        var id: String { path }
+        let path: String
+        let temporary: Bool
+        let date: Date
+        var identity: String? = nil
+
+        static func fingerprint(_ path: String) -> String? {
+            guard let info = try? FileManager.default.attributesOfItem(atPath: path),
+                  info[.type] as? FileAttributeType == .typeRegular,
+                  let volume = info[.systemNumber], let inode = info[.systemFileNumber] else { return nil }
+            return "\(volume):\(inode)"
+        }
+
+        var available: Bool {
+            guard let current = Self.fingerprint(path) else { return false }
+            return identity == nil || current == identity
+        }
+    }
+
+    func changeReceipt(_ item: Receipt, name: String?) throws {
+        guard let index = receipts.firstIndex(where: { $0.path == item.path && $0.date == item.date }),
+              item.available else { throw CocoaError(.fileNoSuchFile) }
+        let file = URL(fileURLWithPath: item.path)
+        if let name {
+            guard name != file.lastPathComponent else { return }
+            guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  name != ".", name != "..", name.utf8.count <= 255,
+                  !name.contains("/"), !name.contains("\\"), !name.contains(":"),
+                  !name.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+            else { throw CocoaError(.fileWriteInvalidFileName) }
+            let target = file.deletingLastPathComponent().appending(component: name, directoryHint: .notDirectory)
+            try FileManager.default.moveItem(at: file, to: target)
+            receipts.removeAll { $0.path == target.path }
+            if let position = receipts.firstIndex(where: { $0.path == item.path }) {
+                receipts[position] = Receipt(path: target.path, temporary: item.temporary, date: item.date,
+                                             identity: item.identity)
+            }
+        } else {
+            try FileManager.default.trashItem(at: file, resultingItemURL: nil)
+            receipts.remove(at: index)
+        }
+        saveReceipts()
+    }
+
+    private static let receiptKey = "MobileReceipts.v1"
+    private(set) var receipts: [Receipt] = []
+
+    func clearReceipts() {
+        receipts = []
+        preferences.removeObject(forKey: Self.receiptKey)
+    }
+
+    private func record(_ url: URL, temporary: Bool) {
+        let receipt = Receipt(path: url.path(percentEncoded: false), temporary: temporary, date: .now, identity: Receipt.fingerprint(url.path))
+        receipts.removeAll { $0.path == receipt.path }
+        receipts.insert(receipt, at: 0)
+        receipts = Array(receipts.prefix(200))
+        saveReceipts()
+    }
+
+    private func saveReceipts() {
+        if let data = try? JSONEncoder().encode(receipts.filter { !$0.temporary }) {
+            preferences.set(data, forKey: Self.receiptKey)
+        }
+    }
     let deviceSharing: DesktopDeviceSharing
     let account = BrowserAccount()
     var workspaceTemplates: [String: SavedWorkspace]
@@ -32,6 +98,49 @@ final class WorkspaceServices {
             .flatMap { try? JSONDecoder().decode([BrowserBookmark].self, from: $0) } ?? []
         agentRecords = preferences.data(forKey: Self.agentsKey)
             .flatMap { try? JSONDecoder().decode([AgentRecord].self, from: $0) } ?? []
+        receipts = preferences.data(forKey: Self.receiptKey)
+            .flatMap { try? JSONDecoder().decode([Receipt].self, from: $0) } ?? []
+        // Upgrade receipts saved before file identifiers were recorded.
+        for index in receipts.indices where receipts[index].identity == nil {
+            let path = receipts[index].path
+            receipts[index].identity = Receipt.fingerprint(path) ?? "unavailable"
+        }
+        if !receipts.isEmpty { saveReceipts() }
+        mobileAccess.accountPermitsAccess = { [weak self] in self?.account.permitsMobileAccess == true }
+        mobileAccess.approveMobileWrite = { [weak self] detail in
+            guard let self, self.mobileAccess.isAvailable, NSApp.modalWindow == nil else { return false }
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "Allow this phone action once?"
+            alert.informativeText = detail + "\nCheck the terminal and any pending input. This can run code as you."
+            alert.addButton(withTitle: "Deny").keyEquivalent = "\r"
+            alert.addButton(withTitle: "Allow once").keyEquivalent = ""
+            let deadline = ContinuousClock.now.advanced(by: .seconds(90))
+            alert.window.level = .floating
+            alert.window.collectionBehavior.insert(.moveToActiveSpace)
+            let attention = NSApp.isActive ? nil : NSApp.requestUserAttention(.criticalRequest)
+            if attention != nil {
+                NSApp.activate()
+                alert.window.orderFrontRegardless()
+            }
+            let timeout = Timer(timeInterval: 0.5, repeats: true) { _ in
+                MainActor.assumeIsolated {
+                    if NSApp.modalWindow === alert.window,
+                       ContinuousClock.now >= deadline || !self.mobileAccess.isAvailable {
+                        NSApp.abortModal()
+                    }
+                }
+            }
+            RunLoop.main.add(timeout, forMode: .modalPanel)
+            defer {
+                timeout.invalidate()
+                if let attention { NSApp.cancelUserAttentionRequest(attention) }
+            }
+            return alert.runModal() == .alertSecondButtonReturn && ContinuousClock.now < deadline
+        }
+        mobileAccess.onFileReceived = { [weak self] file, temporary in
+            self?.record(file, temporary: temporary)
+        }
     }
 
     func saveTemplates() {
@@ -77,6 +186,15 @@ final class AppModel {
     var deviceSharing: DesktopDeviceSharing { services.deviceSharing }
     var account: BrowserAccount { services.account }
     var showsAccount = false
+
+    func openAccount(chooseAccount: Bool = false) {
+        if (account.phase == .signedOut || account.needsAuthorization),
+           !account.needsKeychainAccess, account.project != nil {
+            Task { await account.startSignIn(chooseAccount: chooseAccount) }
+        }
+        showsAccount = true
+    }
+
     var showsMobileAccess = false
     private(set) var workspaces: [Workspace] = []
     private(set) var closedTerminals: [SavedTerminal] = []
@@ -108,6 +226,7 @@ final class AppModel {
     var error: String?
     var fileCreation: FileCreation?
     var gitDiff: GitDiffRequest?
+    var issueSource: IssueSource?
     var showsOmnixTaskHandoff = false
     var workspaceForPullRequest: Workspace?
     private var previousFocus: [FocusTarget] = []
@@ -271,6 +390,8 @@ final class AppModel {
 
     private func insertWorkspace(_ workspace: Workspace, after id: UUID?) {
         let index = workspaces.firstIndex { $0.id == id }.map { $0 + 1 } ?? workspaces.endIndex
+        workspace.owner = self
+        workspace.creationOrder = (workspaces.map(\.creationOrder).max() ?? 0) + 1
         workspaces.insert(workspace, at: index)
         select(workspace)
     }
@@ -332,6 +453,20 @@ final class AppModel {
         insertWorkspace(workspace, after: selectedWorkspaceID)
     }
 
+    var sidebarWorkspaces: [Workspace] {
+        let pinned = workspaces.filter(\.isPinned)
+        let rest = workspaces.filter { !$0.isPinned }
+        guard sidebarMode == .groups else { return pinned + rest }
+        var order: [String] = []
+        var grouped: [String: [Workspace]] = [:]
+        for workspace in rest {
+            if grouped[workspace.group] == nil { order.append(workspace.group) }
+            grouped[workspace.group, default: []].append(workspace)
+        }
+        let names = order.filter { pinnedGroups.contains($0) } + order.filter { !pinnedGroups.contains($0) }
+        return pinned + names.flatMap { grouped[$0] ?? [] }
+    }
+
     func editWorkspaceDetails() {
         workspaceBeingEdited = active
     }
@@ -354,7 +489,7 @@ final class AppModel {
     }
 
     func showGitDiff(for file: URL? = nil) {
-        gitDiff = GitDiffRequest(folder: active.folder, file: file)
+        gitDiff = GitDiffRequest(folder: active.folder, workspaceID: active.id, file: file)
     }
 
     func lookUpPullRequest(in workspace: Workspace) {
@@ -389,7 +524,15 @@ final class AppModel {
         recordFocusChange(from: previous)
     }
 
+    private var openingHistory = false
+
+    private func acknowledgeWorkspace(_ workspace: Workspace) {
+        guard !openingHistory else { return }
+        terminalAlerts.removeAll { $0.workspaceID == workspace.id }
+    }
+
     private func activate(_ workspace: Workspace) {
+        acknowledgeWorkspace(workspace)
         selectedWorkspaceID = workspace.id
         collapsedGroups.remove(workspace.group)
         if isPrimary { services.preferences.set(workspace.folder.path, forKey: Self.folderKey) }
@@ -443,6 +586,9 @@ final class AppModel {
         guard canOpenAlert(alert) else { return }
         terminalAlerts.removeAll { $0.eventID == alert.eventID }
         showsNotifications = false
+        // Inspecting an older history entry must not consume a newer alert.
+        openingHistory = true
+        defer { openingHistory = false }
         focusTerminal(id: alert.id, workspaceID: alert.workspaceID)
     }
 
@@ -498,6 +644,7 @@ final class AppModel {
     }
 
     func focus(_ pane: Pane, in workspace: Workspace, requestResponder: Bool = false) {
+        if active.id == workspace.id { acknowledgeWorkspace(workspace) }
         let previous = focusTarget
         if workspace.zoomedPaneID != pane.id { workspace.zoomedPaneID = nil }
         if workspace.focusedPaneID != pane.id { workspace.focusedPaneID = pane.id }
@@ -506,6 +653,7 @@ final class AppModel {
     }
 
     func select(_ tab: Surface, in pane: Pane, workspace: Workspace) {
+        if active.id == workspace.id { acknowledgeWorkspace(workspace) }
         if workspace.tmuxMirror != nil { workspace.toggleTmuxMirror() }
         let previous = focusTarget
         pane.selectedID = tab.id
@@ -921,6 +1069,9 @@ final class AppModel {
                 return LocalCommandReply(error: "Provide a running terminal and a valid status.")
             }
             terminal.reportActivity(TerminalActivity(rawValue: value))
+            if ["blocked", "error"].contains(value), let info = sessions.sessions.first(where: { $0.id == id }) {
+                postTerminalAlert(id: id, workspaceID: info.workspaceID, title: "Terminal needs attention: " + value)
+            }
         case .agentHook:
             guard let id = command.id, let event = command.agentEvent,
                   event.provider.accepts(sessionID: event.sessionID),
@@ -1223,6 +1374,8 @@ final class AppModel {
         var selected: Workspace?
         for (index, saved) in layout.workspaces.enumerated() {
             guard let workspace = makeWorkspace(from: saved) else { continue }
+            workspace.owner = self
+            workspace.creationOrder = saved.creationOrder ?? index + 1
             workspaces.append(workspace)
             if index == layout.selectedIndex { selected = workspace }
         }
