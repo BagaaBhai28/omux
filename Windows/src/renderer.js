@@ -598,6 +598,7 @@
     fitPane(pane);
     const id = pane.model.id;
     pane.session = id;
+    pane.codex('reset');
     pane.cols = Math.min(500, pane.terminal.cols);
     pane.rows = Math.min(300, pane.terminal.rows);
     sessions.set(id, pane);
@@ -632,6 +633,7 @@
     const pane = sessions.get(id);
     if (!pane) return;
     sessions.delete(id);
+    pane.codex('reset');
     pane.session = null;
     paneStatus(pane, 'exited', `Shell exited (${code})`);
   });
@@ -671,6 +673,14 @@
     const fit = new window.FitAddon.FitAddon();
     terminal.loadAddon(fit);
     const pane = { element, view, title, status: paneMessage, terminal, fit, model, session: null };
+    pane.codex = (kind, value) => {
+      if (pane.session) api.phone('codex', {id:pane.session, kind, value}).catch(report);
+    };
+    terminal.parser.registerOscHandler(7501, data => {
+      if (data.length <= 120) pane.codex('status', data);
+      return true;
+    });
+    terminal.onTitleChange(title => pane.codex('title', title.slice(0,120)));
     let selecting = false;
     let snapshot = '';
     let queued = [];
@@ -757,6 +767,7 @@
     const pane = panes.get(model.id);
     if (!pane) return;
     if (pane.session) {
+      pane.codex('reset');
       sessions.delete(pane.session);
       api.terminal.close(pane.session).catch(report);
     }

@@ -1,11 +1,47 @@
 'use strict';
 
+// xterm assembles complete OSC records even across split PTY reads.
+function codexStatus() {
+  let active = false, titleQuestion = false, explicit, action, attentionID;
+  return {
+    update(kind, value) {
+      if (kind === 'status' && value === 'state=clear') {
+        active = titleQuestion = false;
+        explicit = undefined;
+      } else if (kind === 'title') {
+        titleQuestion = /^(?:● )?\[(?: ! | \. |!)\] Action Required(?:$| \|)/.test(value);
+      } else if (kind === 'status') {
+        const match = /^state=blocked:app=codex:kind=(question|permission|auth)$/.exec(value);
+        if (!match && !/^state=(working|idle|done|error):app=codex$/.test(value)) return;
+        active = true;
+        explicit = match?.[1];
+      } else return;
+      const next = active ? (explicit ?? (titleQuestion ? 'question' : undefined)) : undefined;
+      if (action !== next) {
+        action = next;
+        attentionID = action && require('node:crypto').randomUUID();
+      }
+    },
+    snapshot() {
+      if (!action) return {};
+      return {activity:'blocked', codexAction:action, attentionID, requiresMacReview:action !== 'question'};
+    }
+  };
+}
+
+function currentQuestion(req, session) {
+  return req.operation === 'input' && session.isRunning && !session.requiresMacReview &&
+    session.activity === 'blocked' && session.codexAction === 'question' &&
+    !!session.attentionID && req.attentionID === session.attentionID;
+}
+
 // Terminal input is a byte stream. Even an innocuous fragment can execute
 // previous input, so never treat a command prefix as authorization.
 function reviewText(req, session) {
   let text;
   switch (req.operation) {
     case 'input': {
+      if ((req.attentionID != null || session.attentionID) && !currentQuestion(req, session)) return null;
       if(typeof req.bytes!=='string'||req.bytes.length>2048)return null;
       const raw=Buffer.from(req.bytes,'base64');
       if(!raw.length || raw.toString('base64')!==req.bytes) return null;
@@ -22,11 +58,12 @@ function reviewText(req, session) {
   }
   if(typeof text!=='string' || !text || text.length>512 ||
      /[\p{Cf}\p{Zl}\p{Zp}\x00-\x08\x0b\x0c\x0e-\x1a\x1c-\x1f\x7f-\x9f]/u.test(text)) return null;
-  if(text.includes('\x1b') && !/^\x1b(\[[ABCD])?$/.test(text)) return null;
+  if(text.includes('\x1b') && !/^\x1b(\[[ABCD])?$/.test(text) &&
+     !(currentQuestion(req, session) && ['\x1b[1;2D','\x1b[Z'].includes(text))) return null;
   if(/[\r\n]/.test(text.slice(0,-1))) return null;
   return 'Terminal '+session.id+'\nFolder '+JSON.stringify(session.directory)+'\nAction '+req.operation+'\n'+JSON.stringify(text);
 }
-module.exports={reviewText};
+module.exports={reviewText,codexStatus};
 
 // One authenticated pairing per desktop worker. Never persist grants.
 function timedAccess(now=Date.now, ticks=()=>performance.now()) {
@@ -45,8 +82,8 @@ function timedAccess(now=Date.now, ticks=()=>performance.now()) {
     active,
     permits(req,session) {
       return req.operation==='input' && !!req.trustedSession && req.trustedSession===active()?.id &&
-        !req.attentionID && !session.attentionID && !session.requiresMacReview &&
-        !session.codexAction && session.activity!=='blocked';
+        (currentQuestion(req, session) || (!req.attentionID && !session.attentionID && !session.requiresMacReview &&
+        !session.codexAction && session.activity!=='blocked'));
     }
   };
 }

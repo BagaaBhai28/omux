@@ -332,10 +332,34 @@ private func screenContains(_ text: String, client: RemoteTerminalClient, sessio
     session.view.feed(text: "\u{1b}]7501;state=blocked:app=codex:kind=question\u{1b}\\")
     #expect(hub.sessions.first?.attentionID == token)
     let shiftLeft = Data("\u{1b}[1;2D".utf8)
-    // The strict input policy rejects escape sequences outside the enumerated navigation keys.
-    await #expect(throws: RemoteSessionError.self) {
-        try await client.request(.input, sessionID: session.id, bytes: shiftLeft, attentionID: token)
+    var reviews = 0
+    host.approveMobileWrite = { _ in reviews += 1; return true }
+    _ = try await client.request(.input, sessionID: session.id, bytes: shiftLeft, attentionID: token)
+    #expect(reviews == 1)
+    host.accountPermitsAccess = { true }
+    let phone = try #require(host.devices.first)
+    host.trust(phone.id, minutes: 15)
+    let grant = try #require(try await client.request(.list).trustedSession)
+    for key in ["\u{1b}[1;2D", "\u{1b}[B", "\u{1b}[Z", "Green", "\r"] {
+        _ = try await client.request(.input, sessionID: session.id, bytes: Data(key.utf8),
+                                     attentionID: token, trustedSession: grant)
     }
+    for attention in [nil, UUID()] {
+        await #expect(throws: RemoteSessionError.self) {
+            try await client.request(.input, sessionID: session.id, bytes: shiftLeft,
+                                     attentionID: attention, trustedSession: grant)
+        }
+    }
+    await #expect(throws: RemoteSessionError.self) {
+        try await client.request(.input, sessionID: session.id, bytes: shiftLeft + Data([13]),
+                                 attentionID: token, trustedSession: grant)
+    }
+    host.endTrust(phone.id)
+    await #expect(throws: RemoteSessionError.self) {
+        try await client.request(.input, sessionID: session.id, bytes: shiftLeft,
+                                 attentionID: token, trustedSession: grant)
+    }
+    #expect(reviews == 1)
     _ = try await client.request(.input, sessionID: session.id, bytes: Data("\u{1b}[A".utf8), attentionID: token)
     await #expect(throws: RemoteSessionError.self) {
         try await client.reply(Data("yes\r".utf8), to: session.id, attention: token, replyID: UUID())
