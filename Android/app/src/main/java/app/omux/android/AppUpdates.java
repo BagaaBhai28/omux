@@ -13,6 +13,7 @@ import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
@@ -35,58 +36,96 @@ final class AppUpdates {
 
     record Update(String version, URI uri, String digest, long size) {}
 
+    record PackageIdentity(String name, String version, long versionCode, Set<String> signers) {}
+
+    @FunctionalInterface
+    interface DownloadSource {
+        InputStream open() throws IOException;
+    }
+
+    @FunctionalInterface
+    interface PackageCheck {
+        void verify(File file) throws IOException, PackageManager.NameNotFoundException;
+    }
+
     static Update latest(String installedVersion) throws IOException, JSONException {
         URI endpoint = URI.create("https://api.github.com/repos/" + REPOSITORY + "/releases/latest");
         HttpsURLConnection connection = connect(endpoint, Collections.singleton("api.github.com"));
         try (InputStream input = connection.getInputStream()) {
-            ByteArrayOutputStream body = new ByteArrayOutputStream();
-            transfer(input, body, 1024 * 1024, null);
-            JSONObject release = new JSONObject(body.toString(StandardCharsets.UTF_8.name()));
-            if (release.getBoolean("draft") || release.getBoolean("prerelease")) return null;
-            String tag = release.getString("tag_name");
-            if (!tag.matches("v[0-9]{1,9}\\.[0-9]{1,9}\\.[0-9]{1,9}")
-                    || !isNewer(tag.substring(1), installedVersion)) return null;
-            JSONArray assets = release.getJSONArray("assets");
-            for (int i = 0; i < assets.length(); i++) {
-                JSONObject asset = assets.getJSONObject(i);
-                if (!ASSET.equals(asset.getString("name"))) continue;
-                String expected = "https://github.com/" + REPOSITORY + "/releases/download/" + tag + "/" + ASSET;
-                String digest = asset.optString("digest");
-                long size = asset.optLong("size");
-                if (!expected.equals(asset.getString("browser_download_url"))
-                        || !digest.matches("sha256:[0-9a-f]{64}") || size <= 0 || size > MAX_APK_BYTES) {
-                    throw new IOException("Invalid update metadata.");
-                }
-                return new Update(tag.substring(1), URI.create(expected), digest.substring(7), size);
-            }
-            return null;
+            return readRelease(input, installedVersion);
         } finally {
             connection.disconnect();
         }
     }
 
+    static Update readRelease(InputStream input, String installedVersion) throws IOException, JSONException {
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        transfer(input, body, 1024 * 1024, null);
+        JSONObject release = new JSONObject(body.toString(StandardCharsets.UTF_8.name()));
+        if (release.getBoolean("draft") || release.getBoolean("prerelease")) return null;
+        String tag = release.getString("tag_name");
+        if (!tag.matches("v[0-9]{1,9}\\.[0-9]{1,9}\\.[0-9]{1,9}")
+                || !isNewer(tag.substring(1), installedVersion)) return null;
+        JSONArray assets = release.getJSONArray("assets");
+        for (int i = 0; i < assets.length(); i++) {
+            JSONObject asset = assets.getJSONObject(i);
+            if (!ASSET.equals(asset.getString("name"))) continue;
+            String expected = "https://github.com/" + REPOSITORY + "/releases/download/" + tag + "/" + ASSET;
+            String digest = asset.optString("digest");
+            long size = asset.optLong("size");
+            if (!expected.equals(asset.getString("browser_download_url"))
+                    || !digest.matches("sha256:[0-9a-f]{64}") || size <= 0 || size > MAX_APK_BYTES) {
+                throw new IOException("Invalid update metadata.");
+            }
+            return new Update(tag.substring(1), URI.create(expected), digest.substring(7), size);
+        }
+        return null;
+    }
+
     static File download(Context context, Update update) throws IOException, PackageManager.NameNotFoundException {
-        File directory = new File(context.getCacheDir(), "updates");
+        return download(context.getCacheDir(), update, () -> openDownload(update.uri()),
+                file -> verifyPackage(context, file, update.version()));
+    }
+
+    static File download(File cache, Update update, DownloadSource source, PackageCheck packageCheck)
+            throws IOException, PackageManager.NameNotFoundException {
+        File directory = new File(cache, "updates");
         if (!directory.isDirectory() && !directory.mkdir()) throw new IOException("Couldn’t prepare the update.");
         File file = File.createTempFile("omux-", ".apk", directory);
         boolean keep = false;
-        HttpsURLConnection connection = null;
         try {
             MessageDigest hash = sha256();
-            connection = connect(update.uri(), DOWNLOAD_HOSTS);
             long count;
-            try (InputStream input = connection.getInputStream(); FileOutputStream output = new FileOutputStream(file)) {
+            try (InputStream input = source.open(); FileOutputStream output = new FileOutputStream(file)) {
                 count = transfer(input, output, update.size(), hash);
             }
             if (count != update.size() || !update.digest().equals(hex(hash.digest()))) {
                 throw new IOException("The update checksum didn’t match.");
             }
-            verifyPackage(context, file, update.version());
+            packageCheck.verify(file);
             keep = true;
             return file;
         } finally {
-            if (connection != null) connection.disconnect();
             if (!keep) file.delete();
+        }
+    }
+
+    private static InputStream openDownload(URI uri) throws IOException {
+        HttpsURLConnection connection = connect(uri, DOWNLOAD_HOSTS);
+        try {
+            return new FilterInputStream(connection.getInputStream()) {
+                @Override
+                public void close() throws IOException {
+                    try {
+                        super.close();
+                    } finally {
+                        connection.disconnect();
+                    }
+                }
+            };
+        } catch (IOException | RuntimeException error) {
+            connection.disconnect();
+            throw error;
         }
     }
 
@@ -94,21 +133,34 @@ final class AppUpdates {
     private static void verifyPackage(Context context, File file, String version)
             throws IOException, PackageManager.NameNotFoundException {
         PackageManager manager = context.getPackageManager();
+        String name = context.getPackageName();
         boolean modern = Build.VERSION.SDK_INT >= 28;
         int flags = modern ? PackageManager.GET_SIGNING_CERTIFICATES : PackageManager.GET_SIGNATURES;
-        PackageInfo installed = manager.getPackageInfo(context.getPackageName(), flags);
+        PackageInfo installed = manager.getPackageInfo(name, flags);
         PackageInfo candidate = manager.getPackageArchiveInfo(file.getAbsolutePath(), flags);
-        if (candidate == null || !context.getPackageName().equals(candidate.packageName)
-                || !version.equals(candidate.versionName)
-                || (modern ? candidate.getLongVersionCode() <= installed.getLongVersionCode()
-                           : candidate.versionCode <= installed.versionCode)) {
+        verifyPackage(packageIdentity(installed, modern), candidate == null ? null : packageIdentity(candidate, modern),
+                name, version);
+    }
+
+    @SuppressWarnings("deprecation")
+    private static PackageIdentity packageIdentity(PackageInfo info, boolean modern) {
+        Signature[] signatures = modern && info.signingInfo != null
+                ? info.signingInfo.getApkContentsSigners() : info.signatures;
+        Set<String> signers = new HashSet<>();
+        if (signatures != null) {
+            for (Signature signature : signatures) signers.add(signature.toCharsString());
+        }
+        return new PackageIdentity(info.packageName, info.versionName,
+                modern ? info.getLongVersionCode() : info.versionCode, signers);
+    }
+
+    static void verifyPackage(PackageIdentity installed, PackageIdentity candidate, String name, String version)
+            throws IOException {
+        if (candidate == null || !name.equals(candidate.name()) || !version.equals(candidate.version())
+                || candidate.versionCode() <= installed.versionCode()) {
             throw new IOException("The update is not a newer Omux package for this app.");
         }
-        Signature[] current = modern && installed.signingInfo != null ? installed.signingInfo.getApkContentsSigners() : installed.signatures;
-        Signature[] replacement = modern && candidate.signingInfo != null ? candidate.signingInfo.getApkContentsSigners() : candidate.signatures;
-        if (current == null || current.length == 0 || replacement == null
-                || !Arrays.asList(current).containsAll(Arrays.asList(replacement))
-                || !Arrays.asList(replacement).containsAll(Arrays.asList(current))) {
+        if (installed.signers().isEmpty() || !installed.signers().equals(candidate.signers())) {
             throw new IOException("The update uses a different signing key from the installed app.");
         }
     }

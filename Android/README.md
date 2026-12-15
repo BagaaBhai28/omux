@@ -29,7 +29,7 @@ From the `Android` directory, run the same JVM unit tests as the Android CI job.
 ./gradlew :app:testDebugUnitTest
 ```
 
-On Windows, run `gradlew.bat :app:testDebugUnitTest`.
+On Windows, use `gradlew.bat :app:testDebugUnitTest`. The updater tests use synthetic release metadata, local byte streams, and fake package information. They need no emulator, live release, or signing keys.
 
 ## Run on an Android emulator
 
