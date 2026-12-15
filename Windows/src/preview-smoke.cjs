@@ -2,7 +2,7 @@ const { writeFile } = require('node:fs/promises');
 const path = require('node:path');
 
 // These functions run in the same sandboxed renderer a user interacts with.
-async function exerciseLayout(restoring) {
+async function exerciseLayout(restoring, recovering) {
   const find = selector => document.querySelector(selector);
   const panes = () => [...document.querySelectorAll('.terminal-pane')];
   const tabs = () => [...document.querySelectorAll('#tabs .tab')];
@@ -41,8 +41,32 @@ async function exerciseLayout(restoring) {
     });
   }
 
-  await waitFor('Start both shell profiles', () => panes().length === (restoring ? 2 : 1) &&
-    panes().every(pane => pane.dataset.state === 'running'));
+  await waitFor('Start the saved terminal panes', () => {
+    const visible = panes();
+    const failed = visible.find(pane => pane.dataset.state === 'error');
+    if (failed) {
+      throw new Error(`Shell startup failed for ${failed.dataset.profile}. ${failed.querySelector('.pane-status').textContent}`);
+    }
+    return visible.length === (restoring ? 2 : 1) && visible.every(pane => pane.dataset.state === 'running');
+  });
+  if (['win32','linux'].includes(window.omux.platform)) {
+    const row = find('#tabs [aria-current=true]');
+    const toggle = find('[aria-controls=windows-list]');
+    if (!row || !toggle || getComputedStyle(row).display !== 'grid' ||
+        row.querySelector('strong').textContent !== find('#selected-name').textContent ||
+        !row.querySelector('.activity').textContent || !row.querySelector('small').textContent) {
+      throw new Error('The active Windows row must show its title, activity and folder.');
+    }
+    const width = find('#panes').clientWidth;
+    toggle.click();
+    if (find('#panes').clientWidth <= width) throw new Error('Collapsing Windows did not expand the terminal.');
+    toggle.click();
+    if (find('#panes').clientWidth !== width) throw new Error('Restoring Windows changed the layout.');
+  }
+  const notice = find('#workspace-recovery');
+  if (recovering ? notice.hidden || notice.textContent !== 'Recovered the previous workspace layout.' : !notice.hidden) {
+    throw new Error('The workspace recovery notice did not match the saved layout state.');
+  }
   const first = panes()[0];
   if (restoring) {
     const second = panes()[1];
@@ -56,7 +80,12 @@ async function exerciseLayout(restoring) {
     await waitFor('Receive output from both restored shells before closing the window', () =>
       output(first).includes('OMUX-RESTORED-PS') && output(second).includes('OMUX-RESTORED-CMD') &&
       panes().every(pane => pane.dataset.state === 'running'));
-    return { restored: true };
+    if (!recovering) {
+      // The commands above change focus. Match the backup to the final selection before corrupting the primary.
+      await waitForPaneFocus(second, 'Save the active pane for the recovery check');
+      await window.omux.workspace.save(await window.omux.workspace.load());
+    }
+    return { restored: true, recovered: recovering };
   }
 
   input(first, "function global:prompt { 'omux-check> ' }; $omuxWidth = $Host.UI.RawUI.WindowSize.Width; Write-Output ('OMUX-PS-'+'READY');\nWrite-Output ('OMUX-CWD-' + (Test-Path -LiteralPath 'omux-preview-probe.txt'))");
@@ -100,12 +129,21 @@ async function exerciseLayout(restoring) {
   shortcut(active().querySelector('textarea'), 'E');
   if (!find('.split.rows') || panes().length !== 2) throw new Error('The split-down shortcut did not create a pane.');
   shortcut(active().querySelector('textarea'), 'W');
+  if (find('#protect').open) {
+    find('#protect button[value="end"]').click();
+    await waitFor('Close confirmed terminal', () => !find('#protect').open && panes().length === 1);
+  }
   if (tabs().length !== 2 || panes().length !== 1) throw new Error('The close shortcut did not close the active pane.');
   shortcut(find('#new-tab'), 'PageUp', false);
   if (panes()[0] !== first) throw new Error('The previous-tab shortcut did not select the original tab.');
   shortcut(active().querySelector('textarea'), 'PageDown', false);
   if (panes().length !== 1) throw new Error('The next-tab shortcut did not select the new tab.');
   shortcut(active().querySelector('textarea'), 'W');
+  if (find('#protect').open) {
+    find('#protect button[value="end"]').click();
+    await waitFor('Close confirmed terminal', () => !find('#protect').open && panes().length === 1);
+  }
+  await waitFor('Close confirmed tab', () => tabs().length === 1);
   if (tabs().length !== 1 || panes()[0] !== first) throw new Error('The close shortcut did not close the last pane and its tab.');
   if (active() !== second) shortcut(active().querySelector('textarea'), 'PageDown');
   await waitForPaneFocus(second, 'Save the active Command Prompt pane for workspace restore');
@@ -114,9 +152,11 @@ async function exerciseLayout(restoring) {
 
 async function verifyPreview(window, localPreview) {
   const restoring = process.env.OMUX_VERIFY_RESTORE === '1';
+  const recovering = process.env.OMUX_VERIFY_RECOVERY === '1';
   const contents = window.webContents;
-  const result = await contents.executeJavaScript(`(${exerciseLayout.toString()})(${restoring})`, true);
-  const file = path.join(process.env.OMUX_USER_DATA_DIR, restoring ? 'restore-check.json' : 'preview-check.json');
+  const result = await contents.executeJavaScript(`(${exerciseLayout.toString()})(${restoring}, ${recovering})`, true);
+  const record = recovering ? 'recover-check.json' : restoring ? 'restore-check.json' : 'preview-check.json';
+  const file = path.join(process.env.OMUX_USER_DATA_DIR, record);
   await writeFile(file, JSON.stringify({ ...result, localPreview, electron: process.versions.electron, arch: process.arch }));
   console.log('[Omux preview test] PASS', file);
 }

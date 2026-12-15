@@ -27,13 +27,13 @@ function fixture(t) {
   const project = path.join(temporary, 'project with spaces é');
   const windows = path.join(project, 'Windows');
   fs.mkdirSync(windows, { recursive: true });
-  for (const folder of ['src', 'scripts']) fs.cpSync(path.join(root, folder), path.join(windows, folder), { recursive: true });
-  const artwork = path.join(project, 'docs/branding/omux-icon.png');
-  fs.mkdirSync(path.dirname(artwork), { recursive: true });
-  fs.copyFileSync(path.resolve(root, '../docs/branding/omux-icon.png'), artwork);
+  fs.mkdirSync(path.join(windows, 'scripts'));
+  for (const name of ['build.cjs', 'bundle.cjs']) {
+    fs.copyFileSync(path.join(root, 'scripts', name), path.join(windows, 'scripts', name));
+  }
   const copied = bundleFiles(windows);
+  const artwork = copied['omux-icon.png'];
   for (const [name, source] of Object.entries(bundleFiles(root))) {
-    if (!source.includes(`${path.sep}node_modules${path.sep}`)) continue;
     fs.mkdirSync(path.dirname(copied[name]), { recursive: true });
     fs.copyFileSync(source, copied[name]);
   }
@@ -113,7 +113,7 @@ async function desktop(options = {}) {
       this.webContents.setWindowOpenHandler = handler => { events.openWindow = handler; };
       this.webContents.executeJavaScript = async () => ({
         url: APP_URL, title: 'Omux', heading: 'Omux', status: 'Desktop preview ready.',
-        runtime: 'Electron fixture', platform: 'win32', electronVersion: 'fixture',
+        runtime: 'Electron fixture', platform: options.platform || 'win32', electronVersion: 'fixture',
         logoLoaded: true, stylesLoaded: true, nodeExposed: false, ...options.readiness
       });
     }
@@ -124,13 +124,23 @@ async function desktop(options = {}) {
       if (options.pendingLoad) await new Promise(() => {});
     }
     show() { events.shown = true; }
+    hide() { events.shown = false; }
+    minimize() { events.minimized = true; }
+    isMinimized() { return events.minimized; }
+    restore() { events.minimized = false; }
     focus() { events.focused = true; }
     isDestroyed() { return false; }
     isVisible() { return !options.stayHidden && !!events.shown; }
   }
   const electron = {
     app, BrowserWindow: Window,
-    dialog: { showErrorBox: (title, message) => { events.dialog = { title, message }; } },
+    Tray: class extends EventEmitter {
+      setToolTip() {}
+      setContextMenu(menu) { events.trayMenu = menu; }
+      destroy() { events.trayMenu = null; }
+    },
+    Menu: {buildFromTemplate: entries=>entries},
+    dialog: { showMessageBox: async()=>({response:options.choice}), showErrorBox: (title, message) => { events.dialog = { title, message }; } },
     protocol: {
       registerSchemesAsPrivileged: schemes => { events.schemes = schemes; },
       handle: (_scheme, handler) => { events.resource = handler; }
@@ -145,6 +155,7 @@ async function desktop(options = {}) {
       if (name === 'electron') return electron;
       if (name === './assets.cjs') return require('../src/assets.cjs');
       if (name === './readiness.cjs') return require('../src/readiness.cjs');
+      if (name === './phone-host.cjs') return require('../src/phone-host.cjs');
       if (name === './desktop-workspace.cjs') return { attachWorkspace: () => options.stopWorkspace };
       if (name === './local-preview.cjs') return require('../src/local-preview.cjs');
       if (name === 'node:fs/promises' && options.failResource) {
@@ -153,7 +164,7 @@ async function desktop(options = {}) {
       return require(name);
     },
     __dirname: path.join(root, 'dist'), Response, console: { error() {}, log() {} },
-    process: { env: {}, versions: { electron: 'fixture' } },
+    process: { env: {}, platform:options.platform, argv:[], versions: { electron: 'fixture' } },
     setTimeout: callback => { events.timeout = callback; return { unref() {} }; },
     clearTimeout: () => { events.timeoutCleared = true; }
   });
@@ -261,7 +272,7 @@ test('preload exposes fixed workspace, terminal, and preview operations', () => 
     process: { platform: 'win32', versions: { electron: 'fixture' } }
   });
   assert.equal(bridge.name, 'omux');
-  assert.deepEqual(Object.keys(bridge.value).sort(), ['electronVersion', 'platform', 'preview', 'terminal', 'workspace']);
+  assert.deepEqual(Object.keys(bridge.value).sort(), ['electronVersion', 'phone', 'platform', 'preview', 'terminal', 'updates', 'workspace']);
   bridge.value.terminal.write('fixture', 'echo hello');
   assert.deepEqual(calls, [['terminal:write', 'fixture', 'echo hello']]);
   bridge.value.preview.open('http://localhost:3000');
@@ -298,3 +309,40 @@ test('launcher requests a visible desktop process and removes inherited Node mod
   assert.equal(options.env.PATH, 'fixture');
   assert.equal(environment.ELECTRON_RUN_AS_NODE, '1');
 });
+
+for(const platform of ['win32','linux'])test(platform+' keeps the shell owner and restores via tray', async()=>{
+  let ended=false, saved=false;
+  const stopWorkspace=async()=>{ended=true;};
+  stopWorkspace.hasLive=()=>true;
+  stopWorkspace.phone={finish:async()=>{saved=true;}};
+  const {events}=await desktop({stopWorkspace,platform,choice:2});
+  events.window.emit('close',{preventDefault(){}});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(saved,true,JSON.stringify(events.dialog));
+  assert.equal(ended,false);
+  if(platform==='win32')assert.equal(events.shown,false);
+  else assert.equal(events.minimized,true);
+  events.trayMenu[0].click();
+  assert.equal(events.shown,true);
+  assert.equal(!!events.minimized,false);
+  assert.equal(ended,false);
+});
+
+for (const platform of ['win32','linux']) {
+  for (const [choice,expected] of [[0,undefined],[1,false],[2,true]]) {
+    test(platform+' packaged quit choice '+choice+' preserves the selected terminal policy',async()=>{
+      let detached;
+      const stopWorkspace=async keep=>{detached=keep;};
+      stopWorkspace.canDetach=true;
+      stopWorkspace.hasLive=()=>true;
+      stopWorkspace.phone={finish:async()=>{}};
+      const {events,app}=await desktop({stopWorkspace,platform,choice});
+      app.quit();
+      await new Promise(resolve=>setImmediate(resolve));
+      await new Promise(resolve=>setImmediate(resolve));
+      assert.equal(detached,expected);
+      assert.equal(!!events.quit,choice!==0);
+      assert.equal(events.trayMenu,undefined);
+    });
+  }
+}

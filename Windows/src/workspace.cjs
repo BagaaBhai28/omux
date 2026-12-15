@@ -1,14 +1,17 @@
 const { randomUUID } = require('node:crypto');
-const { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } = require('node:fs');
+const fs = require('node:fs');
 const path = require('node:path');
 const { wslDistribution } = require('./wsl.cjs');
 
 const MAX_PANES = 16;
+const MAX_LAYOUT_BYTES = 64 * 1024;
 const isID = value => typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
-const isProfile = value => value === 'powershell' || value === 'cmd' || wslDistribution(value) !== null;
+const isProfile = value => process.platform === 'linux'
+  ? ['bash','sh'].includes(value)
+  : value === 'powershell' || value === 'cmd' || wslDistribution(value) !== null;
 
 function freshWorkspace(folder = null) {
-  const tab = { id: randomUUID(), tree: { id: randomUUID(), profile: 'powershell' } };
+  const tab = { id: randomUUID(), tree: { id: randomUUID(), profile: process.platform === 'linux' ? 'bash' : 'powershell' } };
   tab.active = tab.tree.id;
   return { version: 1, folder, active: tab.id, tabs: [tab] };
 }
@@ -42,31 +45,59 @@ function validateWorkspace(data, folder) {
     const panes = new Set();
     const id = visitID(tab?.id);
     const tree = visitTree(tab.tree, panes, 0);
-    return { id, tree, active: panes.has(tab.active) ? tab.active : panes.values().next().value };
+    const name = typeof tab.name === 'string' ? tab.name.trim().replace(/[\x00-\x1f\x7f]/g, '').slice(0, 80) : '';
+    const location = typeof tab.folder === 'string' && path.isAbsolute(tab.folder) ? tab.folder : null;
+    const link = typeof tab.workLink==='string' && /^https:\/\/(www\.omni-x\.co\.in\/tasks\?id=[a-f0-9-]{36}|github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d+)$/.test(tab.workLink);
+    return { id, tree, ...(link ? {workLink:tab.workLink}:{}), ...(tab.pinned === true ? { pinned: true } : {}), ...(location ? {folder:location}:{}), ...(Number.isSafeInteger(tab.order) ? { order: tab.order } : {}), ...(name ? { name } : {}), active: panes.has(tab.active) ? tab.active : panes.values().next().value };
   });
   return { version: 1, folder, active: tabs.some(tab => tab.id === data.active) ? data.active : tabs[0].id, tabs };
 }
 
-function loadWorkspace(file) {
+function prepareLayout(data) {
+  const folder = typeof data?.folder === 'string' && path.isAbsolute(data.folder) ? data.folder : null;
+  const workspace = validateWorkspace(data, folder);
+  const contents = JSON.stringify(workspace);
+  if (Buffer.byteLength(contents) > MAX_LAYOUT_BYTES) throw new Error('Workspace layout is too large.');
+  return { workspace, contents };
+}
+
+function readWorkspace(file) {
   try {
-    if (statSync(file).size > 64 * 1024) throw new Error('Workspace file is too large.');
-    const data = JSON.parse(readFileSync(file, 'utf8'));
-    const folder = typeof data.folder === 'string' && path.isAbsolute(data.folder) ? data.folder : null;
-    return validateWorkspace(data, folder);
-  } catch {
-    return freshWorkspace();
+    const stats = fs.statSync(file);
+    if (!stats.isFile() || stats.size > MAX_LAYOUT_BYTES) return { missing: false };
+    const contents = fs.readFileSync(file);
+    if (contents.length > MAX_LAYOUT_BYTES) return { missing: false };
+    return prepareLayout(JSON.parse(contents.toString('utf8')));
+  } catch (error) {
+    return { missing: error.code === 'ENOENT' };
   }
 }
 
-function saveWorkspace(file, workspace) {
+function loadWorkspace(file) {
+  const current = readWorkspace(file);
+  if (current.workspace) return { workspace: current.workspace, recovery: null };
+  const backup = readWorkspace(`${file}.bak`);
+  if (backup.workspace) return { workspace: backup.workspace, recovery: 'backup' };
+  return { workspace: freshWorkspace(), recovery: current.missing && backup.missing ? null : 'fresh' };
+}
+
+function writeWorkspace(file, contents) {
   const temporary = `${file}.${randomUUID()}.tmp`;
-  mkdirSync(path.dirname(file), { recursive: true });
   try {
-    writeFileSync(temporary, JSON.stringify(workspace), { mode: 0o600, flag: 'wx' });
-    renameSync(temporary, file);
+    fs.writeFileSync(temporary, contents, { mode: 0o600, flag: 'wx' });
+    fs.renameSync(temporary, file);
   } finally {
-    rmSync(temporary, { force: true });
+    fs.rmSync(temporary, { force: true });
   }
+}
+
+function saveWorkspace(file, data) {
+  const { workspace, contents } = prepareLayout(data);
+  const previous = readWorkspace(file).contents;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  if (previous) writeWorkspace(`${file}.bak`, previous);
+  writeWorkspace(file, contents);
+  return workspace;
 }
 
 module.exports = { MAX_PANES, isID, isProfile, freshWorkspace, validateWorkspace, loadWorkspace, saveWorkspace };
