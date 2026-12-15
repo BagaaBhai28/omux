@@ -4,7 +4,42 @@ import Darwin
 import OmuxSessions
 import SwiftUI
 
+struct MobileAccessModeGuide: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            mode("View Only", detail: "See terminal output without sending input or uploading files.")
+            mode("Strict Mode", detail: "Approve each input or upload on this Mac. Turn off Current workspace only to pair in this mode.")
+            mode("Trusted Session", detail: "After pairing in Strict Mode, allow input for 15 minutes, 1 hour, or 8 hours. Uploads and permission prompts still need approval.")
+        }
+    }
+
+    private func mode(_ title: LocalizedStringKey, detail: LocalizedStringKey) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).fontWeight(.semibold)
+            Text(detail).foregroundStyle(.secondary)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 struct MobileAccessView: View {
+    private enum TrustDuration: Int, CaseIterable {
+        case fifteenMinutes = 15, oneHour = 60, eightHours = 480
+
+        var title: String {
+            switch self {
+            case .fifteenMinutes: "15 minutes"
+            case .oneHour: "1 hour"
+            case .eightHours: "8 hours"
+            }
+        }
+    }
+
+    private struct TrustRequest {
+        let deviceID: UUID
+        let duration: TrustDuration
+    }
+
     @Environment(EmbeddedNetwork.self) private var network
     let host: RemoteSessionHost
     let deviceSharing: DesktopDeviceSharing
@@ -19,6 +54,7 @@ struct MobileAccessView: View {
     @ViewState private var qr: NSImage?
     @ViewState private var currentWorkspaceOnly = true
     @ViewState private var readOnly = true
+    @ViewState private var trustRequest: TrustRequest?
 
     private var address: String {
         if let approved = host.approvedAddress { return approved }
@@ -65,11 +101,8 @@ struct MobileAccessView: View {
                         Text("Strict Mode").tag(false)
                     }.pickerStyle(.segmented)
                         .disabled(host.starting || host.invitationPort != nil)
-                    if !readOnly {
-                        Text("Approve each action here, or start a Trusted Session after pairing.")
-                            .foregroundStyle(.secondary)
-                    }
                 }
+                MobileAccessModeGuide()
                 if host.starting {
                     ProgressView("Creating invitation…").controlSize(.small)
                 } else if host.invitationPort == nil {
@@ -119,12 +152,10 @@ struct MobileAccessView: View {
                                         Text("Until \(end.formatted(date: .omitted, time: .shortened)) · All terminals")
                                         Button("End trust now") { host.endTrust(device.id) }
                                     } else {
-                                        Text("Trusted input can run any command as you in all terminals. Uploads and permission prompts still need review.")
-                                            .font(.caption).fixedSize(horizontal: false, vertical: true)
                                         Menu("Start Trusted Session") {
-                                            ForEach([15, 60, 480], id: \.self) { minutes in
-                                                Button(minutes == 15 ? "15 minutes" : minutes == 60 ? "1 hour" : "8 hours") {
-                                                    host.trust(device.id, minutes: minutes)
+                                            ForEach(TrustDuration.allCases, id: \.self) { duration in
+                                                Button(duration.title) {
+                                                    trustRequest = TrustRequest(deviceID: device.id, duration: duration)
                                                 }
                                             }
                                         }
@@ -201,6 +232,17 @@ struct MobileAccessView: View {
         }
         .padding(22)
         .frame(width: 440)
+        .alert("Start Trusted Session?", isPresented: Binding(
+            get: { trustRequest != nil },
+            set: { if !$0 { trustRequest = nil } }
+        ), presenting: trustRequest) { request in
+            Button("Start for \(request.duration.title)") {
+                host.trust(request.deviceID, minutes: request.duration.rawValue)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { request in
+            Text("For \(request.duration.title), this phone can run commands as you in all terminals without asking each time. Uploads and permission prompts still need approval.")
+        }
         .task {
             while !Task.isCancelled {
                 refreshAddresses()
