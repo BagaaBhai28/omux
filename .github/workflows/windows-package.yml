@@ -16,6 +16,9 @@ jobs:
     name: Windows x64 installer and terminal tests
     runs-on: windows-2025
     timeout-minutes: 20
+    env:
+      WINDOWS_UPGRADE_BASELINE_REVISION: 75b56459d6d3b17ad95360b63599292b6edb7eb7
+      WINDOWS_UPGRADE_BASELINE_VERSION: 0.1.0-preview.0
     outputs:
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
     defaults:
@@ -47,9 +50,27 @@ jobs:
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
           $env:MAKENSIS = $nsis
+          "MAKENSIS=$nsis" >> $env:GITHUB_ENV
           npm run package:windows
-      - name: Test install, native terminals, workspace restore, and uninstall
-        run: ./scripts/test-installer.ps1
+      - name: Check out the upgrade baseline
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: Omnix-hq/omux
+          ref: ${{ env.WINDOWS_UPGRADE_BASELINE_REVISION }}
+          path: windows-upgrade-baseline
+          persist-credentials: false
+      - name: Build the pinned preview with a distinct test version
+        working-directory: windows-upgrade-baseline/Windows
+        run: |
+          npm ci --ignore-scripts
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm version $env:WINDOWS_UPGRADE_BASELINE_VERSION --no-git-tag-version --ignore-scripts
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm run package:windows
+      - name: Test fresh install, native terminals, workspace recovery, and upgrade
+        run: |
+          $baseline = Resolve-Path "../windows-upgrade-baseline/Windows/preview/omux-windows-x64-$env:WINDOWS_UPGRADE_BASELINE_VERSION-setup.exe"
+          ./scripts/test-installer.ps1 -BaselineInstaller $baseline.Path -BaselineRevision $env:WINDOWS_UPGRADE_BASELINE_REVISION
       - id: upload
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
