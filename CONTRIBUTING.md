@@ -41,6 +41,12 @@ Run the harness from the repository root using the same macOS and Xcode setup as
 swift test --build-system native --filter MacTerminalConnectionTests
 ```
 
+To check only loopback pairing, the disposable shell’s terminal metadata, and cleanup, run:
+
+```sh
+swift test --build-system native --filter pairedClientListsAndClosesDisposableShell
+```
+
 The harness pairs a local client, lists the shell, and checks command output through terminal snapshots. The reconnect test uses the saved pairing and checks the original session ID, output, shell PID, and command counter. The prompt test waits for the host to publish an attention ID and checks the shell’s transcript to verify that retrying a reply receipt delivers one line. Failures identify the step, and the fixture stops the host and removes the disposable shell and transcript.
 
 ## Open a pull request
