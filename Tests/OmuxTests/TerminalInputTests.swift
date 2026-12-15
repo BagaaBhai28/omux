@@ -36,27 +36,44 @@ import Testing
     let suite = "OmuxTerminalFocus-\(UUID())"
     let preferences = try #require(UserDefaults(suiteName: suite))
     defer { preferences.removePersistentDomain(forName: suite) }
-    let model = AppModel(services: WorkspaceServices(preferences: preferences), windowID: UUID(), directory: folder)
+    let helper = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent().appending(path: ".build/debug/omux-pty")
+    let model = AppModel(services: WorkspaceServices(preferences: preferences, terminalHelper: helper),
+                         windowID: UUID(), directory: folder)
     let workspace = model.active
+    var hosts: [PersistentTerminal] = []
     defer {
-        for pane in workspace.tree.panes {
-            for tab in pane.tabs {
-                if case .terminal(let terminal) = tab.content { terminal.close() }
-            }
-        }
+        model.shutdown()
+        hosts.forEach { $0.stop() }
     }
+
+    func trackActiveTerminal() throws -> TerminalSession {
+        let terminal = try #require(model.activeTerminal)
+        hosts.append(try #require(terminal.persistence, "The focus test needs the built Omux PTY helper."))
+        return terminal
+    }
+
     let left = workspace.focusedPane
-    let leftTerminal = try #require(model.activeTerminal)
+    let leftTerminal = try trackActiveTerminal()
     model.split(.right, pane: left, workspace: workspace)
     let right = workspace.focusedPane
-    let rightTerminal = try #require(model.activeTerminal)
+    let rightTerminal = try trackActiveTerminal()
 
-    let frame = NSRect(x: 0, y: 0, width: 760, height: 440)
+    struct WorkspacePanes: View {
+        let workspace: Workspace
+        let model: AppModel
+
+        var body: some View {
+            PaneTreeView(tree: workspace.visibleTree, model: model, workspace: workspace)
+                .coordinateSpace(name: workspace.id)
+        }
+    }
+
+    let frame = NSRect(x: 0, y: 0, width: 1040, height: 440)
     let window = NSWindow(contentRect: frame, styleMask: .titled, backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
     defer { window.close() }
-    let root = NSHostingView(rootView: PaneTreeView(tree: workspace.tree, model: model, workspace: workspace)
-        .coordinateSpace(name: workspace.id))
+    let root = NSHostingView(rootView: WorkspacePanes(workspace: workspace, model: model))
     window.contentView = root
 
     func waitForFocus(_ terminal: TerminalSession) async -> Bool {
@@ -68,35 +85,61 @@ import Testing
         return false
     }
 
+    func prepareRead(in terminal: TerminalSession) async throws {
+        let command = #"printf '\nOMUX_FOCUS_%s\n' READY; IFS= read -r value; printf '\nOMUX_FOCUS_REPLY=%s\n' "$value""#
+        try model.sessions.send(Data((command + "\r").utf8), to: terminal.id)
+        try #require(await waitForScreen(model.sessions, terminal.id, containing: "OMUX_FOCUS_READY"),
+                     "The shell should be ready to accept typed input.")
+    }
+
+    func typeAndSubmit(_ character: String, keyCode: UInt16) throws {
+        let responder = try #require(window.firstResponder)
+        for (characters, code) in [(character, keyCode), ("\r", UInt16(36))] {
+            let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                                     timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                                     characters: characters, charactersIgnoringModifiers: characters,
+                                                     isARepeat: false, keyCode: code))
+            responder.keyDown(with: event)
+        }
+    }
+
     try #require(await waitForFocus(rightTerminal))
+    try await prepareRead(in: leftTerminal)
+    try await prepareRead(in: rightTerminal)
     leftTerminal.setTerminalTitle(source: leftTerminal.view, title: "Shell")
     rightTerminal.setTerminalTitle(source: rightTerminal.view, title: "Shell")
     #expect(workspace.accessibilityLabel(for: left.active, in: left) == "Shell, tab 1 of 1, Pane 1")
     #expect(workspace.accessibilityLabel(for: right.active, in: right) == "Shell, tab 1 of 1, Pane 2")
 
     model.addTab(.terminal, to: right, workspace: workspace)
-    let newTerminal = try #require(model.activeTerminal)
-    try #require(await waitForFocus(newTerminal))
+    let newTerminal = try trackActiveTerminal()
+    try #require(await waitForFocus(newTerminal), "Opening a tab should focus its terminal.")
+    try await prepareRead(in: newTerminal)
     newTerminal.setTerminalTitle(source: newTerminal.view, title: "Shell")
     #expect(workspace.accessibilityLabel(for: right.active, in: right) == "Shell, tab 2 of 2, Pane 2")
+    try typeAndSubmit("a", keyCode: 0)
+    try #require(await waitForScreen(model.sessions, newTerminal.id, containing: "OMUX_FOCUS_REPLY=a"))
 
+    model.closeActiveTab()
+    #expect(model.closedTerminals.map(\.id) == [newTerminal.id])
+    #expect(workspace.focusedPaneID == right.id)
+    try #require(await waitForFocus(rightTerminal), "Closing the selected tab should focus its neighbor in the same pane.")
+    try typeAndSubmit("b", keyCode: 11)
+    try #require(await waitForScreen(model.sessions, rightTerminal.id, containing: "OMUX_FOCUS_REPLY=b"))
+
+    model.addTab(.terminal, to: right, workspace: workspace)
+    let disposableTerminal = try trackActiveTerminal()
+    try #require(await waitForFocus(disposableTerminal))
     model.endActiveTerminal()
     try #require(await waitForFocus(rightTerminal))
-    var leftInput: [UInt8] = []
-    var rightInput: [UInt8] = []
-    leftTerminal.view.externalInput = { leftInput.append(contentsOf: $0) }
-    rightTerminal.view.externalInput = { rightInput.append(contentsOf: $0) }
 
-    let responder = try #require(window.firstResponder)
-    for (characters, keyCode): (String, UInt16) in [("a", 0), ("\r", 36)] {
-        let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
-                                                 timestamp: 0, windowNumber: window.windowNumber, context: nil,
-                                                 characters: characters, charactersIgnoringModifiers: characters,
-                                                 isARepeat: false, keyCode: keyCode))
-        responder.keyDown(with: event)
-    }
-    #expect(rightInput == [97, 13])
-    #expect(leftInput.isEmpty)
+    model.closeActiveTab()
+    #expect(workspace.tree.panes.map(\.id) == [left.id])
+    #expect(workspace.focusedPaneID == left.id)
+    #expect(model.closedTerminals.map(\.id) == [newTerminal.id, rightTerminal.id])
+    try #require(await waitForFocus(leftTerminal), "Closing the last tab in a split should focus the remaining pane.")
+    try typeAndSubmit("c", keyCode: 8)
+    try #require(await waitForScreen(model.sessions, leftTerminal.id, containing: "OMUX_FOCUS_REPLY=c"))
 }
 
 @MainActor

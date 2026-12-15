@@ -115,7 +115,7 @@ func closeWarningDistinguishesIdleShellsFromJobs(inPersistentTerminal: Bool) asy
 }
 
 @MainActor
-private func waitForScreen(_ hub: SessionHub, _ id: UUID, containing marker: String) async -> Bool {
+func waitForScreen(_ hub: SessionHub, _ id: UUID, containing marker: String) async -> Bool {
     for _ in 0..<180 {
         if hub.snapshot(for: id)?.lines.contains(where: { $0.trimmingCharacters(in: .whitespaces) == marker }) == true {
             return true
