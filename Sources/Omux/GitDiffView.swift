@@ -50,20 +50,8 @@ struct GitDiffView: View {
         (try? JSONDecoder().decode([Note].self, from: storedNotes)) ?? []
     }
 
-    enum Scope: String, CaseIterable, Identifiable, Sendable {
-        case unstaged = "Unstaged"
-        case staged = "Staged"
-        var id: Self { self }
-    }
-
-    struct Diff: Sendable {
-        let text: String
-        let truncated: Bool
-    }
-
-    private struct GitFailure: LocalizedError {
-        let errorDescription: String?
-    }
+    typealias Scope = GitDiffLoader.Scope
+    typealias Diff = GitDiffLoader.Diff
 
     var body: some View {
         VStack(spacing: 0) {
@@ -306,7 +294,10 @@ struct GitDiffView: View {
             Divider()
             HStack {
                 MobileReviewShare(model: model, workspace: request.workspaceID, kind: "Changes", content: [[scope.rawValue, lines[visible].joined(separator: "\n"), diff.truncated ? "Partial" : ""]])
-                if diff.truncated { Text("First 256 KB").foregroundStyle(Palette.muted) }
+                if diff.truncated {
+                    Text(scope == .untracked ? "Preview truncated (256 KB limit)." : "Showing the first 256 KB.")
+                        .foregroundStyle(Palette.muted)
+                }
                 Spacer()
                 if !notes.isEmpty {
                     Button("Copy Review") {
@@ -332,37 +323,6 @@ struct GitDiffView: View {
 
     @concurrent
     static func load(folder: URL, file: URL?, scope: Scope) async -> Result<Diff, any Error> {
-        let process = Process()
-        let output = Pipe()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-        process.currentDirectoryURL = folder
-        process.arguments = ["--no-pager", "--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-color"]
-            + (scope == .staged ? ["--cached"] : [])
-            + ["--"] + (file.map { [$0.path] } ?? [])
-        process.standardOutput = output
-        process.standardError = output
-        process.standardInput = FileHandle.nullDevice
-        do {
-            try process.run()
-            let handle = output.fileHandleForReading
-            let limit = 256 * 1024
-            var data = Data()
-            while data.count <= limit,
-                  let bytes = try handle.read(upToCount: min(8192, limit + 1 - data.count)), !bytes.isEmpty {
-                data.append(bytes)
-            }
-            let truncated = data.count > limit
-            if truncated, process.isRunning { process.terminate() }
-            try handle.close()
-            process.waitUntilExit()
-            let text = String(decoding: data.prefix(limit), as: UTF8.self)
-            guard truncated || process.terminationStatus == 0 else {
-                return .failure(GitFailure(errorDescription: text.trimmingCharacters(in: .whitespacesAndNewlines)))
-            }
-            return .success(Diff(text: text, truncated: truncated))
-        } catch {
-            if process.isRunning { process.terminate() }
-            return .failure(error)
-        }
+        Result { try GitDiffLoader.load(folder: folder, file: file, scope: scope) }
     }
 }
