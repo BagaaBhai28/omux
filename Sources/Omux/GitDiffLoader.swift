@@ -109,9 +109,8 @@ nonisolated enum GitDiffLoader {
         try process.run()
         let handle = output.fileHandleForReading
         defer {
-            if process.isRunning { process.terminate() }
             try? handle.close()
-            process.waitUntilExit()
+            if process.isRunning { process.terminate() }
         }
         var data = Data()
         while data.count <= limit,
@@ -119,20 +118,24 @@ nonisolated enum GitDiffLoader {
             try Task.checkCancellation()
             data.append(chunk)
         }
-        let truncated = data.count > limit
-        if truncated, process.isRunning { process.terminate() }
-        try handle.close()
+        try Task.checkCancellation()
+        // Closing the pipe in defer releases a Git process blocked writing output.
+        // A partial preview does not need an exit status.
+        if data.count > limit {
+            return GitOutput(bytes: Data(data.prefix(limit)), truncated: true)
+        }
+
         process.waitUntilExit()
         try Task.checkCancellation()
 
         // --no-index returns 1 for a valid difference, but can also use 1 for an error.
         // With stderr separate, require actual diff output before accepting that status.
         let status = process.terminationStatus
-        guard truncated || (process.terminationReason == .exit &&
-                            (status == 0 || (acceptsDifference && status == 1 && !data.isEmpty))) else {
+        guard process.terminationReason == .exit,
+              status == 0 || (acceptsDifference && status == 1 && !data.isEmpty) else {
             let detail = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             throw GitFailure(errorDescription: detail.isEmpty ? "Git could not read changes (exit \(status))." : detail)
         }
-        return GitOutput(bytes: Data(data.prefix(limit)), truncated: truncated)
+        return GitOutput(bytes: data, truncated: false)
     }
 }
