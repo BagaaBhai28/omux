@@ -146,6 +146,7 @@ struct MacTerminalConnectionFixture {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         let hub = SessionHub()
         host = RemoteSessionHost(hub: hub)
+        host.approveMobileWrite = { _ in true } // Simulate confirmation for the disposable shell.
         // An interactive POSIX shell with a clean startup and no echoed input.
         let script = #"""
             export ENV=/dev/null PS1='omux-test> ' PS2='' omux_count=0

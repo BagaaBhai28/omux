@@ -17,12 +17,14 @@ struct TerminalSettingsView: View {
     @AppStorage(TerminalPreferences.fontSizeKey) private var fontSize = TerminalPreferences.fontSize
     @AppStorage(TerminalPreferences.scrollbackKey) private var scrollback = TerminalPreferences.scrollback
     @AppStorage(TerminalPreferences.paletteKey) private var palette = ""
+    @AppStorage("OmuxMetalRenderer") private var metal = false
     @ViewState private var importing = false
     @ViewState private var importError: String?
 
     var body: some View {
         Form {
             Section("Terminal") {
+                Toggle("Metal acceleration for new terminal views", isOn: $metal)
                 Stepper("Font size: \(fontSize) pt", value: $fontSize, in: TerminalPreferences.fontSizes)
                 Picker("Scrollback lines", selection: $scrollback) {
                     ForEach(TerminalPreferences.scrollbackOptions, id: \.self) { count in
@@ -33,6 +35,9 @@ struct TerminalSettingsView: View {
             Section("Appearance Profile") {
                 LabeledContent("Profile", value: TerminalProfile.stored(palette).name ?? (palette.isEmpty ? "System Default" : "Imported Palette"))
                 HStack {
+                    Button("Use Ghostty") {
+                        importPalette(.success(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/ghostty/config")))
+                    }
                     Button("Import Profile…") { importing = true }
                     if !palette.isEmpty {
                         Button("Use Default Appearance") {

@@ -13,6 +13,7 @@ function page(runRenderer = true, change = () => {}) {
   };
   const context = {
     window: {
+      addEventListener() {},
       omux: {
         platform: 'win32', electronVersion: 'fixture',
         workspace: { load: () => new Promise(() => {}) },

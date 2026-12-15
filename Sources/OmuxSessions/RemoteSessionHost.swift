@@ -23,7 +23,77 @@ public final class RemoteSessionHost {
         public let pairedAt: Date
     }
 
+    @ObservationIgnored public var accountPermitsAccess: (@MainActor () -> Bool)?
+    @ObservationIgnored public var approveMobileWrite: (@MainActor (String) -> Bool)?
+    private struct Proposal {
+        let sender: UUID
+        let text: String
+    }
+
+    public func proposal(_ workspace: UUID, forPR: Bool) -> String? {
+        guard let item = reviews[workspace]?["Changes"], item.expiry > .now,
+              let proposal = item.proposals[forPR], routes[proposal.sender] != nil else { return nil }
+        return proposal.text
+    }
+
+    private struct SharedReview {
+        var proposals: [Bool: Proposal] = [:]
+        let id = UUID()
+        let rows: [[String]]
+        let audience: Set<UUID>
+        let expiry = ContinuousClock.now.advanced(by: .seconds(600))
+    }
+    private var reviews: [UUID: [String: SharedReview]] = [:]
+
+    public func hasReview(_ workspace: UUID, kind: String) -> Bool {
+        reviews[workspace]?[kind] != nil
+    }
+
+    public func clearReview(_ workspace: UUID, kind: String) {
+        reviews[workspace]?[kind] = nil
+    }
+
+    public func shareReview(_ workspace: UUID, kind: String, rows: [[String]]) -> Bool {
+        let audience = Set(devices.filter { $0.access.workspaceID == nil || $0.access.workspaceID == workspace }.map(\.id))
+        guard !audience.isEmpty, !rows.isEmpty, let size = try? JSONEncoder().encode(rows).count,
+              size <= 800_000 else { return false }
+        let item = SharedReview(rows: rows, audience: audience)
+        reviews[workspace, default: [:]][kind] = item
+        let reviewedID = item.id, expiry = item.expiry
+        Task { [weak self] in
+            try? await Task.sleep(until: expiry, clock: .continuous)
+            if self?.reviews[workspace]?[kind]?.id == reviewedID { self?.clearReview(workspace, kind: kind) }
+        }
+        return true
+    }
+
+    private var reviewingWrite = false
+
+    private var grants: [UUID: TrustedInput] = [:]
+
+    private func currentGrant(_ id: UUID) -> TrustedInput? {
+        guard let grant = grants[id], grant.active() else { return nil }
+        return grant
+    }
+
+    public func trustedUntil(_ id: UUID) -> Date? { currentGrant(id)?.displayEnd }
+
+    public func endTrust(_ id: UUID) { grants[id] = nil }
+
+    public func trust(_ id: UUID, minutes: Int) {
+        guard let grant = TrustedInput(minutes: minutes), isAvailable, accountPermitsAccess?() == true,
+              devices.contains(where: { $0.id == id && !$0.access.readOnly }) else { return }
+        grants[id] = grant
+        Task { [weak self] in
+            try? await Task.sleep(until: grant.deadline, clock: .continuous)
+            if self?.grants[id]?.id == grant.id { self?.endTrust(id) }
+        }
+    }
+    @ObservationIgnored public var onFileReceived: (@MainActor (URL, Bool) -> Void)?
     public private(set) var waitingForApproval = false
+    public var embeddedAddress: String?
+    @ObservationIgnored public var openTunnel: ((UInt16, @escaping @MainActor (Bool) -> Void) -> Void)?
+    @ObservationIgnored public var closeTunnel: ((UInt16) -> Void)?
     public private(set) var approvedAddress: String?
     public private(set) var enabled = false
     public private(set) var isSuspended = false
@@ -45,7 +115,7 @@ public final class RemoteSessionHost {
     @ObservationIgnored private var provisionalDevices: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var completedUploads: [UUID: [UUID: (RemoteAttachment, Task<Void, Never>)]] = [:]
     @ObservationIgnored private var previewGrants: [UInt16: Set<UUID>] = [:]
-    @ObservationIgnored private var previewChecks: [UInt16: (id: UUID, check: @MainActor () async -> Bool)] = [:]
+    @ObservationIgnored private var previewChecks: [UInt16: (id: UUID, ipv6: Bool, check: @MainActor () async -> Bool)] = [:]
     private static let logger = Logger(subsystem: "app.omux.desktop", category: "MobileAccess")
     @ObservationIgnored private var routes: [UUID: Route] = [:]
     @ObservationIgnored private var peers: [UUID: RemotePeer] = [:]
@@ -79,6 +149,10 @@ public final class RemoteSessionHost {
     }
 
     public func start() {
+        guard accountPermitsAccess?() != false else {
+            error = "Sign in to Omnix from Account before pairing."
+            return
+        }
         enabled = true
         error = nil
     }
@@ -87,6 +161,7 @@ public final class RemoteSessionHost {
         guard isSuspended != suspended else { return }
         isSuspended = suspended
         guard suspended else { return }
+        grants.removeAll()
         cancelInvitation()
         for id in Array(provisionalDevices.keys) { revoke(id) }
         for peer in Array(peers.values) { peer.close() }
@@ -100,7 +175,9 @@ public final class RemoteSessionHost {
     }
 
     public func stop() {
+        reviews.removeAll()
         enabled = false
+        grants.removeAll()
         cancelInvitation()
         for id in Array(routes.keys) { revoke(id) }
         for id in Array(peers.keys) { peers[id]?.close() }
@@ -153,6 +230,7 @@ public final class RemoteSessionHost {
     }
 
     public func revoke(_ id: UUID) {
+        endTrust(id)
         approvalDevices.remove(id)
         provisionalDevices.removeValue(forKey: id)?.cancel()
         for (upload, expiry) in completedUploads.removeValue(forKey: id)?.values ?? [:].values {
@@ -167,7 +245,7 @@ public final class RemoteSessionHost {
             Self.logger.notice("Mobile device revoked: \(id.uuidString, privacy: .public)")
         }
         let route = routes.removeValue(forKey: id)
-        route?.listener.cancel()
+        if let route { close(route) }
         devices.removeAll { $0.id == id }
         if routes.isEmpty { approvedAddress = nil }
         for peer in peerRoutes.filter({ $0.value == id }).keys { peers[peer]?.close() }
@@ -184,11 +262,19 @@ public final class RemoteSessionHost {
         return try? SessionPairing(host: host, port: invitationPort, key: route.key, isInvitation: true)
     }
 
+    private func close(_ route: Route) {
+        if route.address == embeddedAddress, let port = route.listener.port {
+            closeTunnel?(port.rawValue)
+        }
+        route.listener.cancel()
+    }
+
     private func listen(id: UUID, access: Access, address: String, verificationKey: P256.Signing.PublicKey?,
                         ready: @escaping @MainActor @Sendable (UInt16) -> Void) {
         let key = SessionPairing.newKey()
         do {
-            guard let ip = IPv4Address(address) else { throw RemoteSessionError.invalidPairing }
+            let embedded = address == embeddedAddress
+            guard let ip = IPv4Address(embedded ? "127.0.0.1" : address) else { throw RemoteSessionError.invalidPairing }
             let parameters = RemoteTLS.parameters(key: key)
             parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(ip), port: .any)
             let listener = try NWListener(using: parameters)
@@ -200,7 +286,12 @@ public final class RemoteSessionHost {
                     switch state {
                     case .ready:
                         guard let port = listener.port?.rawValue else { return }
-                        ready(port)
+                        guard embedded else { ready(port); return }
+                        guard let open = self.openTunnel else { self.routeFailed(id); return }
+                        open(port) { [weak self, weak listener] success in
+                            guard let self, let listener, self.routes[id]?.listener === listener else { return }
+                            if success { ready(port) } else { self.routeFailed(id) }
+                        }
                     case .failed:
                         self.routeFailed(id)
                     case .waiting where verificationKey == nil:
@@ -255,7 +346,7 @@ public final class RemoteSessionHost {
         }
         error = nil
         invitation = nil
-        route.listener.cancel()
+        close(route)
         routes.removeValue(forKey: routeID)
         for id in peerRoutes.filter({ $0.value == routeID }).keys where id != pending.peerID { peers[id]?.close() }
         cancelInvitation()
@@ -283,13 +374,13 @@ public final class RemoteSessionHost {
         }
     }
 
-    public func sharePreview(_ port: UInt16, isCurrentService: @escaping @MainActor () async -> Bool) {
+    public func sharePreview(_ port: UInt16, ipv6: Bool = false, isCurrentService: @escaping @MainActor () async -> Bool) {
         let eligible = Set(devices.filter { !$0.access.readOnly }.map(\.id))
         guard isAvailable, !eligible.isEmpty, port > 0, !routes.values.contains(where: { $0.listener.port?.rawValue == port }),
               !previewPorts.contains(port), previewPorts.count < 8 else { return }
         previewPorts.insert(port)
         previewGrants[port] = eligible
-        previewChecks[port] = (UUID(), isCurrentService)
+        previewChecks[port] = (UUID(), ipv6, isCurrentService)
         previewExpiry[port]?.cancel()
         previewExpiry[port] = Task { [weak self] in
             try? await Task.sleep(for: .seconds(1800))
@@ -309,7 +400,7 @@ public final class RemoteSessionHost {
     private func accept(_ connection: NWConnection, routeID: UUID) {
         guard isAvailable, let route = routes[routeID],
               peers.count - connected.count < 8, connected.count < 24,
-              peerRoutes.values.filter({ $0 == routeID }).count < 4 else { connection.cancel(); return }
+              peerRoutes.values.filter({ $0 == routeID }).count < (previewGrants.values.contains { $0.contains(routeID) } ? 10 : 4) else { connection.cancel(); return }
         let id = UUID()
         let peer = RemotePeer(connection)
         peers[id] = peer
@@ -365,10 +456,15 @@ public final class RemoteSessionHost {
                     }
                     return
                 }
+                if self.accountPermitsAccess?() == false {
+                    peer.close()
+                    return
+                }
                 if request.operation == .previewOpen, let port = request.previewPort,
                    self.previewGrants[port]?.contains(routeID) == true, self.previewConnections.count < 12 {
                     guard self.previewConnections[id] == nil else { return }
                     self.previewConnections[id] = port
+                    peer.beginPreview()
                     let check = self.previewChecks[port]
                     Task { [weak self, weak peer] in
                         let current = await check?.check() == true
@@ -380,7 +476,7 @@ public final class RemoteSessionHost {
                             try? peer.send(RemoteReply(id: request.id, error: "This preview service changed. Share it again on your Mac."))
                             return
                         }
-                        peer.openPreview(port, acknowledgement: RemoteReply(id: request.id)) { [weak self] in
+                        peer.openPreview(port, ipv6: check?.ipv6 == true, acknowledgement: RemoteReply(id: request.id)) { [weak self] in
                             guard await check?.check() == true,
                                   self?.previewChecks[port]?.id == check?.id,
                                   self?.previewGrants[port]?.contains(routeID) == true else {
@@ -400,6 +496,29 @@ public final class RemoteSessionHost {
     }
 
     private static let approvalKeys = Set(["\r", "\u{1b}", "\u{1b}[A", "\u{1b}[B"].map { Data($0.utf8) })
+
+    private static func writeDescription(_ request: RemoteRequest) -> String? {
+        let text: String
+        switch request.operation {
+        case .input, .reply:
+            guard let data = request.bytes, let decoded = String(data: data, encoding: .utf8),
+                  !decoded.isEmpty, !decoded.dropLast().contains(where: \.isNewline),
+                  !decoded.contains("\u{1b}") || approvalKeys.contains(data) else { return nil }
+            text = decoded
+        case .commandPermission:
+            return request.approveCommand == true ? "Approve the current command permission" : "Deny the current command permission"
+        case .attachmentStart:
+            guard request.uploadConflict != "replace", let name = request.attachmentName else { return nil }
+            text = (request.uploadFolder ?? "[temporary]") + "/" + name +
+                (request.uploadFolder == nil || request.pasteUpload == true ? " (paste path)" : "")
+        default: return nil
+        }
+        guard text.utf8.count <= 512, !text.unicodeScalars.contains(where: {
+            [.format, .lineSeparator, .paragraphSeparator].contains($0.properties.generalCategory) ||
+            ($0.properties.generalCategory == .control && ![9, 10, 13, 27].contains($0.value))
+        }) else { return nil }
+        return "\(request.operation) \(String(reflecting: text))"
+    }
 
     private func reply(to request: RemoteRequest, peerID: UUID, deviceID: UUID, access: Access) -> RemoteReply {
         var reply = RemoteReply(id: request.id)
@@ -446,9 +565,62 @@ public final class RemoteSessionHost {
             }
         }
         switch request.operation {
+        case .input, .reply, .commandPermission, .attachmentStart:
+            guard !access.readOnly, !reviewingWrite, let session,
+                  let detail = Self.writeDescription(request), let approveMobileWrite else {
+                reply.error = "This action requires local review. Use the Mac directly."
+                return reply
+            }
+            if let token = request.trustedSession {
+                guard currentGrant(deviceID)?.id == token else {
+                    reply.error = "Trust ended. Refresh and retry in Strict Mode."
+                    return reply
+                }
+                if request.operation == .input, request.attentionID == nil, session.attentionID == nil,
+                   session.requiresMacReview != true, session.codexAction == nil,
+                   session.activity != .blocked, session.isRunning {
+                    break
+                }
+            }
+            reviewingWrite = true
+            let approved = approveMobileWrite("Terminal \(session.id) \(String(reflecting: session.title))\n\(detail)")
+            reviewingWrite = false
+            guard approved, accountPermitsAccess?() != false, isAvailable, routes[deviceID] != nil, peers[peerID] != nil,
+                  hub.sessions.contains(where: { $0.id == session.id && $0.isRunning && $0.attentionID == session.attentionID }) else {
+                reply.error = "Desktop approval denied or expired."
+                return reply
+            }
+        default: break
+        }
+        switch request.operation {
         case .list:
+            reply.trustedSession = currentGrant(deviceID)?.id
+            reply.supportsReview = true
             reply.sessions = visibleSessions
             reply.previewPorts = previewPorts.filter { previewGrants[$0]?.contains(deviceID) == true }.sorted()
+        case .reviewSnapshot:
+            guard let session, let kind = request.reviewKind,
+                  let item = reviews[session.workspaceID]?[kind], item.expiry > .now,
+                  item.audience.contains(deviceID) else {
+                reply.error = "On your Mac open GitHub or Changes in this workspace and choose Share with phone."
+                return reply
+            }
+            reply.reviewID = item.id
+            reply.reviewRows = item.rows
+        case .reviewProposal:
+            // Proposals are inert text. Only the local editor can import and submit them.
+            guard !access.readOnly, let session, let kind = request.reviewKind,
+                  ["Commit", "PR"].contains(kind),
+                  let item = reviews[session.workspaceID]?["Changes"],
+                  item.expiry > .now, item.audience.contains(deviceID), item.id == request.replyID,
+                  let data = request.bytes, !data.isEmpty, data.count <= 16000,
+                  let text = String(data: data, encoding: .utf8),
+                  !text.unicodeScalars.contains(where: { ($0.properties.generalCategory == .control && $0.value != 10) || $0.properties.generalCategory == .format }) else {
+                reply.error = "Unable to send draft. Check device access, refresh Changes and use plain text under 16 KB."
+                return reply
+            }
+            reviews[session.workspaceID]?["Changes"]?.proposals[kind == "PR"] = Proposal(sender: deviceID, text: text)
+            reply.accepted = true
         case .previewList:
             reply.previewPorts = previewPorts.filter { previewGrants[$0]?.contains(deviceID) == true }.sorted()
         case .previewOpen:
@@ -494,9 +666,17 @@ public final class RemoteSessionHost {
             guard !access.readOnly else { reply.error = "This device has view-only access."; return reply }
             do {
                 if request.uploadFolder != nil || workspaceUploads[peerID] != nil {
-                    reply.uploadedName = try handleWorkspaceUpload(request, peerID: peerID, session: session)
+                    if let result = try handleWorkspaceUpload(request, peerID: peerID, session: session) {
+                        reply.uploadedName = result.file.lastPathComponent
+                        reply.uploadedPath = result.file.path(percentEncoded: false)
+                        reply.pastedUpload = result.pasted
+                        onFileReceived?(result.file, false)
+                    }
                 } else {
-                    try handleAttachment(request, peerID: peerID, deviceID: deviceID)
+                    if let file = try handleAttachment(request, peerID: peerID, deviceID: deviceID) {
+                        reply.uploadedPath = file.path(percentEncoded: false)
+                        onFileReceived?(file, true)
+                    }
                 }
             } catch RemoteWorkspaceUpload.NameConflict.exists {
                 workspaceUploads.removeValue(forKey: peerID)?.discard()
@@ -534,7 +714,7 @@ public final class RemoteSessionHost {
     }
 
     private func handleWorkspaceUpload(_ request: RemoteRequest, peerID: UUID,
-                                       session: TerminalSessionInfo?) throws -> String? {
+                                       session: TerminalSessionInfo?) throws -> (file: URL, pasted: Bool)? {
         if request.operation == .attachmentCancel {
             workspaceUploads.removeValue(forKey: peerID)?.discard()
             return nil
@@ -548,7 +728,7 @@ public final class RemoteSessionHost {
             }
             workspaceUploads[peerID] = try RemoteWorkspaceUpload(
                 session: session, folder: request.uploadFolder ?? "", name: request.attachmentName,
-                conflict: request.uploadConflict
+                conflict: request.uploadConflict, paste: request.pasteUpload == true
             )
             return nil
         }
@@ -561,13 +741,14 @@ public final class RemoteSessionHost {
         }
         let name = try upload.finish()
         workspaceUploads.removeValue(forKey: peerID)
-        return name
+        let file = upload.destination.appending(component: name)
+        return (file, upload.paste && hub.insertAttachment(file, to: session.id))
     }
 
-    private func handleAttachment(_ request: RemoteRequest, peerID: UUID, deviceID: UUID) throws {
+    private func handleAttachment(_ request: RemoteRequest, peerID: UUID, deviceID: UUID) throws -> URL? {
         if request.operation == .attachmentCancel {
             uploads.removeValue(forKey: peerID)?.discard()
-            return
+            return nil
         }
         guard let id = request.sessionID, hub.acceptsAttachment(to: id) else {
             throw RemoteSessionError.rejected("This terminal can’t receive a file.")
@@ -575,7 +756,7 @@ public final class RemoteSessionHost {
         if request.operation == .attachmentStart {
             guard (completedUploads[deviceID]?.count ?? 0) < 4, uploads[peerID] == nil else { throw RemoteSessionError.rejected("An attachment is already being sent.") }
             uploads[peerID] = try RemoteAttachment(sessionID: id, name: request.attachmentName)
-            return
+            return nil
         }
         guard let upload = uploads[peerID], upload.sessionID == id else {
             throw RemoteSessionError.rejected("The attachment transfer is no longer available.")
@@ -596,6 +777,8 @@ public final class RemoteSessionHost {
                 }
             }
             completedUploads[deviceID, default: [:]][uploadID] = (upload, expiry)
+            return upload.file
         }
+        return nil
     }
 }

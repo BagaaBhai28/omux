@@ -42,3 +42,22 @@ import Testing
     #expect(contents("absent").isEmpty)
     #expect(contents("absent").firstSearchMatch == nil)
 }
+
+@MainActor
+@Test func workspaceSidebarSearchMatchesTheDisplayedBranch() throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+    let git = folder.appending(path: ".git", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: git, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    try Data("ref: refs/heads/displayed-branch\n".utf8).write(to: git.appending(path: "HEAD"))
+    let file = folder.appending(path: "notes.txt")
+    try Data().write(to: file)
+    let document = try FileDocument(url: file)
+    let workspace = Workspace(id: UUID(), folder: folder, tree: .leaf(Pane(Surface(content: .file(document)))))
+    workspace.name = "Notes"
+
+    #expect(workspace.sidebarBranch == "displayed-branch")
+    let contents = WorkspaceSidebarContents(workspaces: [workspace], search: "DISPLAYED-BRANCH", mode: .all,
+                                            pinnedGroups: [], alertWorkspaceIDs: [])
+    #expect(contents.firstSearchMatch?.id == workspace.id)
+}

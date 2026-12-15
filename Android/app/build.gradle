@@ -3,6 +3,12 @@ plugins {
 }
 
 android {
+    def networkLibs = providers.environmentVariable("OMUX_NETWORK_LIBS").orNull
+    if (networkLibs) {
+        sourceSets.main.jniLibs.srcDir(networkLibs)
+        packaging.jniLibs.useLegacyPackaging = true
+        packaging.jniLibs.keepDebugSymbols.add("*/libomuxnet.so")
+    }
     namespace 'app.omux.android'
     compileSdk 36
 

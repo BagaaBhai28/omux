@@ -202,6 +202,15 @@ public struct SupabaseAuthAPI: Sendable {
         try await network.data(for: request)
     }
 
+    public func sendEmailCode(_ email: String) async throws {
+        let body = try JSONSerialization.data(withJSONObject: ["email": email, "create_user": false])
+        _ = try await request(project.endpoint("otp"), method: "POST", body: body)
+    }
+
+    public func verifyEmail(_ email: String, code: String) async throws -> SupabaseAccountSession {
+        try await tokens(grant: "email", fields: ["email": email, "type": "email", "token": code])
+    }
+
     public func exchange(code: String, verifier: String) async throws -> SupabaseAccountSession {
         try await tokens(grant: "pkce", fields: ["auth_code": code, "code_verifier": verifier])
     }
@@ -221,7 +230,7 @@ public struct SupabaseAuthAPI: Sendable {
     }
 
     private func tokens(grant: String, fields: [String: String]) async throws -> SupabaseAccountSession {
-        let url = project.endpoint("token", query: [URLQueryItem(name: "grant_type", value: grant)])
+        let url = grant == "email" ? project.endpoint("verify") : project.endpoint("token", query: [URLQueryItem(name: "grant_type", value: grant)])
         let data = try await request(url, method: "POST", body: JSONEncoder().encode(fields),
                                      refreshing: grant == "refresh_token")
         let response = try JSONDecoder().decode(Tokens.self, from: data)

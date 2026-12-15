@@ -69,6 +69,11 @@ func closeWarningDistinguishesIdleShellsFromJobs(inPersistentTerminal: Bool) asy
 
     try hub.send(Data("printf '\\nOMUX_CLOSE_READY\\n'\r".utf8), to: terminal.id)
     try #require(await waitForScreen(hub, terminal.id, containing: "OMUX_CLOSE_READY"))
+    // The prompt marker can arrive before the shell reaps its foreground job.
+    for _ in 0..<40 {
+        if workspace.runningTerminalCloseWarning == nil { break }
+        try await Task.sleep(for: .milliseconds(25))
+    }
     #expect(workspace.runningTerminalCloseWarning == nil)
 
     try hub.send(Data("/bin/sh -c 'printf \"\\nOMUX_CLOSE_JOB\\n\"; exec /bin/sleep 30'\r".utf8), to: terminal.id)
@@ -78,6 +83,11 @@ func closeWarningDistinguishesIdleShellsFromJobs(inPersistentTerminal: Bool) asy
     try hub.send(Data([3]), to: terminal.id)
     try hub.send(Data("printf '\\nOMUX_CLOSE_JOB_ENDED\\n'\r".utf8), to: terminal.id)
     try #require(await waitForScreen(hub, terminal.id, containing: "OMUX_CLOSE_JOB_ENDED"))
+    // The prompt marker can arrive before the shell reaps its foreground job.
+    for _ in 0..<40 {
+        if workspace.runningTerminalCloseWarning == nil { break }
+        try await Task.sleep(for: .milliseconds(25))
+    }
     #expect(workspace.runningTerminalCloseWarning == nil)
 
     try hub.send(Data("/bin/sleep 30 & printf '\\nOMUX_CLOSE_BACKGROUND\\n'\r".utf8), to: terminal.id)
@@ -315,6 +325,11 @@ private func waitForScreen(_ hub: SessionHub, _ id: UUID, containing marker: Str
     let windows = WorkspaceWindows(preferences: preferences)
     let source = windows.model(for: sourceID)
     let destination = windows.model(for: destinationID)
+    windows.workspaceAppeared(sourceID)
+    windows.workspaceAppeared(sourceID)
+    windows.workspaceAppeared(destinationID)
+    #expect(windows.visibleIDs == [sourceID, destinationID])
+    #expect(source.sessions.sidebar().map(\.name) == ["Move me", "Keep here", "Other window"])
     let moving = source.active
     #expect(!moving.isPinned)
     source.toggleWorkspacePin(moving)
@@ -323,6 +338,7 @@ private func waitForScreen(_ hub: SessionHub, _ id: UUID, containing marker: Str
 
     #expect(source.workspaces.map(\.title) == ["Keep here"])
     #expect(destination.active === moving)
+    #expect(source.sessions.sidebar().map(\.name) == ["Keep here", "Move me", "Other window"])
     #expect(destination.active.focusedPane.active.id == tabID)
     #expect(source.sessions === destination.sessions)
     let restored = WorkspaceWindows(preferences: preferences)
@@ -674,4 +690,107 @@ private func waitForScreen(_ hub: SessionHub, _ id: UUID, containing marker: Str
     OmnixTaskProjects.remember(folder, for: task, preferences: preferences)
     #expect(OmnixTaskProjects.folder(for: task, preferences: preferences)?.path == folder.standardizedFileURL.path)
     #expect(OmnixTaskProjects.folder(for: unrelated, preferences: preferences) == nil)
+}
+
+@MainActor
+@Test func mobileReceiptsPersistOnlySavedPaths() {
+    let suite = "omux.receipts." + UUID().uuidString
+    let preferences = UserDefaults(suiteName: suite)!
+    defer { preferences.removePersistentDomain(forName: suite) }
+    let services = WorkspaceServices(preferences: preferences)
+    let photo = URL(fileURLWithPath: "/tmp/edited photo.png")
+    services.mobileAccess.onFileReceived?(photo, false)
+    services.mobileAccess.onFileReceived?(photo, false)
+    services.mobileAccess.onFileReceived?(URL(fileURLWithPath: "/tmp/video.mov"), true)
+    #expect(services.receipts.count == 2)
+    let reopened = WorkspaceServices(preferences: preferences)
+    #expect(reopened.receipts.map(\.path) == [photo.path])
+    reopened.clearReceipts()
+    #expect(WorkspaceServices(preferences: preferences).receipts.isEmpty)
+}
+
+@MainActor
+@Test func receiptActions() throws {
+    let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let suite = "omux.receipts." + UUID().uuidString
+    let preferences = UserDefaults(suiteName: suite)!
+    defer { preferences.removePersistentDomain(forName: suite) }
+    let services = WorkspaceServices(preferences: preferences)
+    let file = dir.appending(path: "photo.png")
+    try Data([1]).write(to: file)
+    try Data([2]).write(to: dir.appending(path: "other.png"))
+    services.mobileAccess.onFileReceived?(file, false)
+    let item = services.receipts[0]
+    #expect(item.available)
+    for invalid in ["../bad", "other.png", ""] {
+        do {
+            try services.changeReceipt(item, name: invalid)
+            preconditionFailure("Should reject invalid or conflicting names")
+        } catch {}
+    }
+    try services.changeReceipt(item, name: "renamed image.png")
+    let renamed = dir.appending(path: "renamed image.png")
+    let again = WorkspaceServices(preferences: preferences)
+    #expect(again.receipts.first?.path == renamed.path)
+    #expect(again.receipts[0].available)
+    try FileManager.default.moveItem(at: renamed, to: file)
+    try Data([3]).write(to: renamed)
+    #expect(!again.receipts[0].available)
+    again.clearReceipts()
+    #expect(FileManager.default.fileExists(atPath: renamed.path))
+}
+
+@MainActor
+@Test func workspaceVisitClearsOnlyItsUnreadAlerts() async throws {
+    let suite = "app.omux.tests.visit.\(UUID())"
+    let preferences = try #require(UserDefaults(suiteName: suite))
+    defer { preferences.removePersistentDomain(forName: suite) }
+    let model = AppModel(services: WorkspaceServices(preferences: preferences))
+    defer { model.shutdown() }
+    let first = model.active
+    let a = try #require(model.activeTerminal)
+    model.addWorkspace(folder: FileManager.default.temporaryDirectory)
+    let second = model.active
+    let b = try #require(model.activeTerminal)
+    for terminal in [a, b] {
+        let result = await model.handleLocalCommand(.init(.notify, value: "Needs attention", id: terminal.id))
+        #expect(result.error == nil)
+    }
+    #expect(model.terminalAlerts.count == 2)
+    model.select(first)
+    #expect(model.terminalAlerts.map(\.workspaceID) == [second.id])
+    model.goBack()
+    #expect(model.terminalAlerts.isEmpty)
+    _ = await model.handleLocalCommand(.init(.notify, value: "New", id: b.id))
+    model.focus(second.focusedPane, in: second)
+    #expect(model.terminalAlerts.isEmpty)
+    #expect(model.notificationHistory.count == 3)
+}
+
+@MainActor
+@Test func phoneSeesRenamesAndPinsBeforeWindowProbeRegisters() throws {
+    let suite = "OmuxSidebar-\(UUID())"
+    let preferences = try #require(UserDefaults(suiteName: suite))
+    defer { preferences.removePersistentDomain(forName: suite) }
+    let windows = WorkspaceWindows(preferences: preferences)
+    let id = UUID()
+    let model = windows.model(for: id)
+    defer {
+        for workspace in model.workspaces {
+            for tab in workspace.tree.panes.flatMap(\.tabs) {
+                if case .terminal(let terminal) = tab.content { terminal.close() }
+            }
+        }
+        windows.shutdown()
+    }
+    model.active.name = "First"
+    model.addWorkspace(folder: FileManager.default.temporaryDirectory)
+    model.active.name = "Second"
+    windows.workspaceAppeared(id)
+    #expect(model.sessions.sessions.compactMap(\.workspaceName) == ["First", "Second"])
+    model.toggleWorkspacePin(model.active)
+    model.active.name = "Pinned"
+    #expect(model.sessions.sessions.compactMap(\.workspaceName) == ["Pinned", "First"])
 }

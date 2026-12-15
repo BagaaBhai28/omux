@@ -13,6 +13,10 @@ public struct TerminalSessionInfo: Codable, Sendable, Equatable, Identifiable {
     public let workspaceID: UUID
     public var title: String
     public var directory: String
+    public var uploadLimitBytes: Int?
+    public var workspaceName: String?
+    public var workspacePath: String?
+    public var gitBranch: String?
     public var columns: Int
     public var rows: Int
     public var isRunning: Bool
@@ -91,8 +95,25 @@ public final class SessionHub {
 
     public init() {}
 
+    /// Read the current layout at list time, even if no terminal output changed.
+    public typealias SidebarEntry = (id: UUID, name: String, path: String, branch: String?, terminals: [UUID])
+    public var sidebar: () -> [SidebarEntry] = { [] }
+
     public var sessions: [TerminalSessionInfo] {
-        endpoints.values.map { visibleInfo($0.info) }.sorted { $0.id.uuidString < $1.id.uuidString }
+        var remaining = endpoints
+        var result: [TerminalSessionInfo] = []
+        for workspace in sidebar() {
+            for id in workspace.terminals {
+                guard let endpoint = remaining[id], endpoint.info.workspaceID == workspace.id else { continue }
+                remaining[id] = nil
+                var info = visibleInfo(endpoint.info)
+                info.workspaceName = workspace.name
+                info.workspacePath = workspace.path
+                info.gitBranch = workspace.branch
+                result.append(info)
+            }
+        }
+        return result + remaining.values.map { visibleInfo($0.info) }.sorted { $0.id.uuidString < $1.id.uuidString }
     }
 
     public func snapshot(for id: UUID, includeAppearance: Bool = false, includeScrollback: Bool = false) -> TerminalSnapshot? {
@@ -202,7 +223,10 @@ public final class SessionHub {
 
     private func visibleInfo(_ info: TerminalSessionInfo) -> TerminalSessionInfo {
         var visible = info
-        if acceptsAttachment(to: info.id) { visible.supportsAttachments = true }
+        if acceptsAttachment(to: info.id) {
+            visible.supportsAttachments = true
+            visible.uploadLimitBytes = RemoteAttachment.fileLimit
+        }
         if info.activity == .blocked, let id = info.attentionID,
            receipts.contains(where: { $0.terminal == info.id && $0.attention == id }) {
             visible.attentionID = nil
