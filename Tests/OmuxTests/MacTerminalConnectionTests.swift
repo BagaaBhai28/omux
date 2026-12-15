@@ -205,6 +205,82 @@ import Testing
         let terminal = try await fixture.listShell(using: client, step: "Check that the answered prompt is no longer advertised")
         #expect(terminal.attentionID == nil)
     }
+
+    enum ReplyInterruption: String, CaseIterable, Sendable {
+        case beforeSend, afterAcceptance
+    }
+
+    @Test(arguments: ReplyInterruption.allCases)
+    func interruptedReplyReceiptMatchesShellWrites(_ interruption: ReplyInterruption) async throws {
+        let fixture = try MacTerminalConnectionFixture()
+        let first = RemoteTerminalClient()
+        let fresh = RemoteTerminalClient()
+        defer {
+            first.disconnect()
+            fresh.disconnect()
+            fixture.close()
+        }
+
+        let invitation = try await fixture.start()
+        _ = try await pair(first, to: invitation, on: fixture.host)
+        let prompt = try await fixture.startPrompt(using: first)
+        let request = UUID()
+        let replyText = "interrupted fixture reply"
+        let expectedReplies = interruption == .afterAcceptance ? [replyText] : []
+
+        let originalSubmit = fixture.shell.view.onSubmit
+        defer { fixture.shell.view.onSubmit = originalSubmit }
+        var disconnectedAtWrite = false
+        if interruption == .afterAcceptance {
+            fixture.shell.view.onSubmit = {
+                originalSubmit?()
+                disconnectedAtWrite = true
+                // The hub has recorded the receipt and entered the shell write. The host still owes the acknowledgement.
+                first.disconnect()
+            }
+        }
+
+        let attempt = Task {
+            try await first.reply(Data((replyText + "\r").utf8), to: prompt.terminalID,
+                                  attention: prompt.attentionID, replyID: request)
+        }
+        if interruption == .beforeSend {
+            // Close before yielding to the queued main-actor reply task.
+            first.disconnect()
+        }
+        try await runStep("Submit the interrupted reply") {
+            do {
+                try await attempt.value
+                throw HarnessFailure(detail: "The interrupted client observed a reply acknowledgement.")
+            } catch RemoteSessionError.disconnected {
+                // The receipt lookup below determines whether delivery occurred.
+            }
+        }
+        fixture.shell.view.onSubmit = originalSubmit
+        try #require(disconnectedAtWrite == (interruption == .afterAcceptance))
+
+        _ = try await waitFor("Wait for the interrupted connection to close") {
+            fixture.host.clientCount == 0 ? true : nil
+        }
+        try #require(fixture.host.enabled && fixture.host.error == nil && fixture.shell.isRunning,
+                     "The interrupted connection must leave the original host and shell running.")
+        let freshInvitation = try await fixture.start()
+        _ = try await pair(fresh, to: freshInvitation, on: fixture.host)
+        let terminal = try await fixture.listShell(using: fresh, step: "Find the original shell on the fresh connection")
+        try #require(terminal.id == prompt.terminalID && terminal.isRunning)
+
+        let beforeLookup = try await waitFor("Read the transcript before checking the receipt") {
+            let replies = try fixture.promptReplies()
+            return replies.count >= expectedReplies.count ? replies : nil
+        }
+        try #require(beforeLookup == expectedReplies)
+        let accepted = try await runStep("Check the original receipt from the fresh client") {
+            try await fresh.acceptedReply(to: prompt.terminalID, attention: prompt.attentionID, replyID: request)
+        }
+        #expect(accepted == (interruption == .afterAcceptance))
+        let afterLookup = try await fixture.finishPrompt(using: fresh)
+        #expect(afterLookup == beforeLookup, "Checking the receipt must not write input to the shell.")
+    }
 }
 
 @MainActor
@@ -275,6 +351,10 @@ struct MacTerminalConnectionFixture {
         // Queue a boundary after the replies so the transcript includes all preceding input.
         try await send("OMUX_PROMPT_END", using: client, step: "End the disposable prompt reader")
         _ = try await snapshot(from: client, step: "Wait for the reply transcript") { $0 == "OMUX_PROMPT_FINISHED" }
+        return try promptReplies()
+    }
+
+    func promptReplies() throws -> [String] {
         let transcript = try String(contentsOf: directory.appending(path: "omux-prompt-replies"), encoding: .utf8)
         return transcript.split(separator: "\n", omittingEmptySubsequences: false).dropLast().map(String.init)
     }
