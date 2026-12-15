@@ -139,11 +139,14 @@ try {
             if ($helper.HasExited -or [DateTime]::UtcNow -ge $deadline) { throw 'The terminal helper did not start.' }
             Start-Sleep -Milliseconds 100
         }
-        $attempt = Start-Process -FilePath $uninstaller -ArgumentList '/S' -PassThru -Wait
-        if ($attempt.ExitCode -eq 0 -or $helper.HasExited -or
-            -not (Test-Path -LiteralPath $hostPath) -or
+        # Run the uninstaller directly to read its exit code instead of the NSIS copy launcher’s.
+        $attempt = Start-Process -FilePath $uninstaller -ArgumentList "/S _?=$install" -PassThru -Wait
+        if ($attempt.ExitCode -ne 1) {
+            throw "Uninstall with a running terminal helper exited with $($attempt.ExitCode), expected 1."
+        }
+        if ($helper.HasExited -or -not (Test-Path -LiteralPath $hostPath) -or
             (Get-FileHash -LiteralPath $exe).Hash -ne $exeHash) {
-            throw 'Uninstall did not stop before changing the installation with the terminal helper running.'
+            throw 'Uninstall changed the installation or stopped the terminal helper.'
         }
         Assert-Registration 'Running-helper uninstall cancellation'
     } finally {

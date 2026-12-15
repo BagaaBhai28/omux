@@ -6,6 +6,8 @@ SetCompressor /SOLID zlib
 
 ${StrCase}
 ${StrStr}
+${UnStrCase}
+${UnStrStr}
 
 Name "Omux Windows Preview"
 OutFile "${OUTPUT}"
@@ -277,8 +279,15 @@ Section "Install Omux"
 SectionEnd
 
 Section "Uninstall"
-  ; Do not partially uninstall a running terminal host.
+  ; Refuse before removing any files if a terminal host is running or the check fails.
   IfFileExists "$INSTDIR\resources\omux-node.exe" 0 hostFree
+  nsExec::ExecToStack /TIMEOUT=10000 '"$SYSDIR\tasklist.exe" /FI "IMAGENAME eq omux-node.exe" /FO CSV /NH'
+  Pop $0
+  Pop $1
+  StrCmp $0 "0" 0 hostBusy
+  ${UnStrCase} $1 $1 "L"
+  ${UnStrStr} $2 $1 '"omux-node.exe"'
+  StrCmp $2 "" 0 hostBusy
   System::Call 'kernel32::CreateFileW(w "$INSTDIR\resources\omux-node.exe", i 0x40000000, i 0, p 0, i 3, i 0, p 0) p.r1'
   StrCmp $1 -1 hostBusy
   System::Call 'kernel32::CloseHandle(p r1)'
