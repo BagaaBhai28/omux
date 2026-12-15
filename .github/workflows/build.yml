@@ -69,6 +69,23 @@ jobs:
       - name: Run Swift tests
         run: swift test --build-system native --cache-path "$PWD/.build/cache" --config-path "$PWD/.build/config" --security-path "$PWD/.build/security"
 
+  ios:
+    name: iPhone simulator build
+    runs-on: macos-26-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Show Xcode and iOS Simulator SDK versions
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphonesimulator --show-sdk-version
+      - name: Build the iPhone companion
+        run: |
+          xcodebuild -project Mobile/OmuxMobile.xcodeproj -scheme OmuxMobile \
+            -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+
   android:
     name: Android APK build
     runs-on: ubuntu-24.04

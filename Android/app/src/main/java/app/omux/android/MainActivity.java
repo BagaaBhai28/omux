@@ -106,6 +106,7 @@ public final class MainActivity extends ComponentActivity {
     private boolean checkingAccount;
     private boolean verifyingAccount;
     private String accountError;
+    private EmbeddedNetwork embedded;
     private TerminalClient client;
     private boolean connected;
     private boolean active;
@@ -132,7 +133,9 @@ public final class MainActivity extends ComponentActivity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        TailscaleSession.install(this);
+        embedded = new EmbeddedNetwork(this, () -> {
+            if (!isFinishing() && !isDestroyed() && panel == Panel.ACCOUNT) showAccount();
+        });
         getOnBackPressedDispatcher().addCallback(this, back);
         if (Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
         store = new PairingStore(this);
@@ -196,6 +199,7 @@ public final class MainActivity extends ComponentActivity {
         handler.removeCallbacksAndMessages(null);
         network.shutdownNow();
         updateNetwork.shutdownNow();
+        if (embedded != null) embedded.stop();
         super.onDestroy();
     }
 
@@ -346,6 +350,7 @@ public final class MainActivity extends ComponentActivity {
         showPairing();
         network.execute(() -> {
             try {
+                embedded.prepare(attempt, pairing);
                 Pairing credential = attempt.connect(pairing, code -> runOnUiThread(() -> {
                     if (client != attempt || isFinishing()) return;
                     pairingCode = code;
@@ -397,15 +402,33 @@ public final class MainActivity extends ComponentActivity {
         }
         if (accountError != null) place(form, label(accountError, 14, SECONDARY), 12);
         place(form, heading("Remote access", 18), 24);
-        place(form, button("Open Tailscale", false, this::openTailscale), 8);
-        Switch followTailscale = new Switch(this);
-        followTailscale.setText("Connect Tailscale automatically");
-        followTailscale.setMinHeight(dp(48));
-        followTailscale.setChecked(TailscaleSession.enabled(this));
-        followTailscale.setOnCheckedChangeListener((button, checked) -> TailscaleSession.setEnabled(this, checked));
-        place(form, followTailscale, 12);
-        place(form, label("Tailscale stays connected in the background. Open Tailscale to disconnect.",
-                14, SECONDARY), 4);
+        if (embedded.available()) {
+            place(form, label(embedded.status(), 14, SECONDARY), 8);
+            if (embedded.needsLogin()) {
+                place(form, button("Sign in to Tailscale", true, embedded::signIn), 8);
+            }
+            if (embedded.running()) {
+                place(form, button("Disconnect built-in Tailscale", false, () -> {
+                    boolean usingBridge = client != null && client.embedded != null;
+                    embedded.stop();
+                    if (usingBridge) disconnect(null);
+                    showAccount();
+                }), 8);
+            } else {
+                place(form, button("Connect built-in Tailscale", false, embedded::confirm), 8);
+            }
+        }
+        if (!embedded.running()) {
+            place(form, button("Open Tailscale", false, this::openTailscale), 8);
+            Switch followTailscale = new Switch(this);
+            followTailscale.setText("Connect Tailscale for remote Macs");
+            followTailscale.setMinHeight(dp(48));
+            followTailscale.setChecked(TailscaleSession.enabled(this));
+            followTailscale.setOnCheckedChangeListener((button, checked) -> TailscaleSession.setEnabled(this, checked));
+            place(form, followTailscale, 12);
+            place(form, label("Only remote addresses start Tailscale. Android shows VPN status. Open Tailscale to disconnect when finished.",
+                    14, SECONDARY), 4);
+        }
         place(form, button("Terminal preferences", false, this::showTerminalPreferences), 8);
         place(form, button("Check for updates", false, this::checkForAppUpdates), 8);
         if (accountSession != null) {
@@ -600,6 +623,7 @@ public final class MainActivity extends ComponentActivity {
     private void signOut() {
         OmnixAccount.Session session = accountSession;
         if (session == null || accountConnecting) return;
+        embedded.stop();
         try {
             account.forget();
         } catch (IOException error) {

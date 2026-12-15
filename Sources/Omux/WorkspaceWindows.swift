@@ -41,6 +41,19 @@ final class WorkspaceWindows {
 
     init(preferences: UserDefaults = .standard) {
         services = WorkspaceServices(preferences: preferences)
+        services.sessions.sidebar = { [weak self] in
+            guard let self else { return [] }
+            return visibleIDs.compactMap { self.models[$0] }.flatMap { model in
+                model.sidebarWorkspaces.map { workspace in
+                    let terminals = workspace.tree.panes.flatMap(\.tabs).compactMap { tab -> UUID? in
+                        if case .terminal(let terminal) = tab.content { return terminal.id }
+                        return nil
+                    }
+                    return (workspace.id, workspace.title, workspace.sidebarFolder.path(percentEncoded: false),
+                            workspace.sidebarBranch, terminals)
+                }
+            }
+        }
         launchIDs = preferences.stringArray(forKey: Self.windowListKey)?.compactMap(UUID.init(uuidString:))
         closedIDs = preferences.stringArray(forKey: Self.closedWindowKey)?.compactMap(UUID.init(uuidString:)) ?? []
         if let data = preferences.data(forKey: Self.closedWindowInfoKey),
@@ -56,6 +69,12 @@ final class WorkspaceWindows {
         return model
     }
 
+    func raiseActiveWindow() {
+        guard let window = registrations[activeID]?.window else { return }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+    }
+
     func newWindow() -> UUID {
         let id = UUID()
         let directory = active.activeTerminal?.refreshDirectory() ?? active.active.folder
@@ -69,6 +88,15 @@ final class WorkspaceWindows {
         return ids.filter { $0 != current && !visibleIDs.contains($0) }
     }
 
+    // SwiftUI can show the workspace before the AppKit probe attaches.
+    func workspaceAppeared(_ id: UUID) {
+        guard !quitting, models[id] != nil, !visibleIDs.contains(id) else { return }
+        visibleIDs.append(id)
+        closedIDs.removeAll { $0 == id }
+        closedWindowInfo.removeValue(forKey: id)
+        if visibleIDs.count == 1 { activate(id) }
+    }
+
     func register(_ window: NSWindow, as id: UUID) {
         guard registrations[id]?.window !== window else { return }
         unregister(id)
@@ -80,10 +108,8 @@ final class WorkspaceWindows {
             [weak self] _ in MainActor.assumeIsolated { self?.closed(id) }
         }
         registrations[id] = Registration(window: window, focus: focus, close: close)
-        if !visibleIDs.contains(id) { visibleIDs.append(id) }
-        closedIDs.removeAll { $0 == id }
-        closedWindowInfo.removeValue(forKey: id)
-        if window.isKeyWindow || visibleIDs.count == 1 { activate(id) }
+        workspaceAppeared(id)
+        if window.isKeyWindow { activate(id) }
         persistWindowList()
     }
 
@@ -216,8 +242,8 @@ final class WorkspaceWindows {
             await self?.restoreAccount()
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(30)) } catch { break }
-                guard let account = self?.services.account else { break }
-                await account.maintainSession()
+                guard let self else { break }
+                if self.services.account.phase == .signedIn { await self.restoreAccount() }
             }
         }
         let host = LocalControlHost(events: { [services] in services.sessions.events() }) { [weak self] command in
@@ -237,12 +263,25 @@ final class WorkspaceWindows {
         Task { await restoreAccount() }
     }
 
+    private var attemptedKeychainUnlock = false
+    private var attemptedSessionSave = false
+
     private func restoreAccount() async {
         if services.account.phase == .signedIn {
             await services.account.maintainSession()
         } else {
             await services.account.restore()
+            // Locally rebuilt binaries can require fresh Keychain authorization.
+            if services.account.needsKeychainAccess && !attemptedKeychainUnlock && NSApp.isActive {
+                attemptedKeychainUnlock = true
+                await services.account.restore(allowInteraction: true)
+            }
         }
+        if services.account.needsSessionSave && NSApp.isActive && !attemptedSessionSave {
+            attemptedSessionSave = true
+            services.account.saveCurrentSession()
+        }
+        if !services.account.needsSessionSave { attemptedSessionSave = false }
         updateSharing()
     }
 
@@ -264,6 +303,23 @@ final class WorkspaceWindows {
 
     func prepareToQuit() -> Bool {
         guard models.values.allSatisfy({ $0.canQuit() }) else { return false }
+        let account = services.account
+        if account.phase == .confirming || account.refreshingSession {
+            let alert = NSAlert()
+            alert.messageText = "Finishing sign-in"
+            alert.informativeText = "Try quitting again once your account has finished connecting."
+            alert.runModal()
+            return false
+        }
+        account.saveCurrentSession()
+        if account.needsSessionSave {
+            let alert = NSAlert()
+            alert.messageText = "Your sign-in couldn’t be saved"
+            alert.informativeText = "Allow Keychain access in Account → Save Sign-In Again. Quitting now may require signing in again."
+            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: "Quit Anyway")
+            guard alert.runModal() == .alertSecondButtonReturn else { return false }
+        }
         persistWindowList()
         quitting = true
         return true
@@ -305,8 +361,8 @@ final class WorkspaceWindows {
         }
         if command.operation == .workspaces {
             let workspaces = visibleIDs.flatMap { id in
-                model(for: id).workspaces.map { workspace in
-                    LocalWorkspaceInfo(id: workspace.id, title: workspace.title, folder: workspace.folder.path,
+                model(for: id).sidebarWorkspaces.map { workspace in
+                    LocalWorkspaceInfo(id: workspace.id, title: workspace.title, folder: workspace.sidebarFolder.path,
                                        panes: workspace.tree.panes.count, windowID: id,
                                        selected: id == activeID && workspace.id == active.selectedWorkspaceID)
                 }

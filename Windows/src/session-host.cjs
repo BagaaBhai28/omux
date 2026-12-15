@@ -1,0 +1,141 @@
+'use strict';
+// Independent of Electron and mobile access. Never expose a TCP listener.
+const net = require('node:net');
+const crypto = require('node:crypto');
+const {createInterface} = require('node:readline');
+const {terminalSessions} = require('./terminal.cjs');
+
+const nonce = () => crypto.randomBytes(32).toString('hex');
+function endpoint(secret, platform=process.platform) {
+  const name = 'omux-' + crypto.createHash('sha256').update(secret).digest('hex').slice(0,40);
+  return platform === 'win32' ? '\\\\.\\pipe\\' + name : '/tmp/' + name + '.sock';
+}
+function proof(secret, role, challenge) {
+  return crypto.createHmac('sha256',secret).update(role+':'+challenge).digest('hex');
+}
+function send(socket, value) {
+  if (!socket || socket.destroyed) return;
+  if (socket.writableLength > 8388608) return socket.destroy();
+  socket.write(JSON.stringify(value)+'\n');
+}
+function read(socket, callback) {
+  socket.on('error',()=>socket.destroy());
+  const lines=createInterface({input:socket,crlfDelay:Infinity});
+  lines.on('error',()=>socket.destroy());
+  lines.on('line',line=>{
+    try { callback(JSON.parse(line)); } catch { socket.destroy(); }
+  });
+}
+function serve(secret) {
+  let client, idle;
+  const panes = new Map();
+  function checkIdle(disconnected=false){
+    clearTimeout(idle);
+    if (client || panes.size) return;
+    // On Windows an idle host keeps ConPTY loaded and prevents uninstall.
+    // Preserve the startup grace period before the first client attaches.
+    if (disconnected && process.platform === 'win32') server.close();
+    else idle=setTimeout(()=>server.close(),10000);
+  }
+  const terminals=terminalSessions({
+    isDestroyed:()=>false,
+    send(event,id,data){
+      const pane=panes.get(id);
+      if(!pane)return;
+      if(event==='terminal:output'){
+        pane.history=(pane.history+data).slice(-262144);
+      }else{
+        panes.delete(id);
+        checkIdle();
+      }
+      if(client && pane.client===client)send(client,{event,id,data});
+    }
+  });
+  async function handle(socket,msg){
+    if(socket!==client || socket.destroyed)return;
+    const {op,id,request,folder,seq}=msg;
+    const done=value=>send(socket,{seq,value});
+    try {
+      switch(op){
+        case 'list': return done([...panes.keys()]);
+        case 'start': {
+          let pane=panes.get(id);
+          if(pane){
+            if(pane.folder!==folder || pane.profile!==request.profile)
+              throw Error('This pane belongs to a different project or shell.');
+            await pane.started;
+            if(!terminals.running(id))throw Error('The saved shell exited. Restart the pane.');
+            pane.client=socket;
+            terminals.resize(id,request.cols,request.rows);
+            return done({...pane.shell,history:pane.history,resumed:true});
+          }
+          pane={folder,profile:request.profile,client:socket,history:''};
+          panes.set(id,pane);
+          try {
+            pane.started=terminals.start({...request,id},folder);
+            pane.shell=await pane.started;
+            if(!pane.shell)throw Error('Terminal closed.');
+            return done(pane.shell);
+          } catch(error){
+            if(panes.get(id)===pane)panes.delete(id);
+            checkIdle();
+            throw error;
+          }
+        }
+        case 'write': if(panes.get(id)?.client===socket)terminals.write(id,msg.data);return;
+        case 'resize': if(panes.get(id)?.client===socket)terminals.resize(id,msg.cols,msg.rows);return;
+        case 'close': panes.delete(id);terminals.close(id);return;
+        case 'shutdown': {
+          // A full quit is distinct from resetting the panes for another folder.
+          // ConPTY can retain native handles even after its last terminal exits.
+          server.close();
+          panes.clear();
+          await terminals.closeAll();
+          socket.end(JSON.stringify({seq,value:true})+'\n',()=>process.exit(0));
+          return;
+        }
+        case 'end': panes.clear();await terminals.closeAll();return done(true);
+        case 'detach': done(true);socket.end();return;
+        default: socket.destroy();
+      }
+    } catch(error){send(socket,{seq,error:error.message});}
+  }
+  const server=net.createServer(socket=>{
+    const challenge=nonce();
+    let authorized=false, hello;
+    const deadline=setTimeout(()=>socket.destroy(),5000);
+    let handshakeBytes=0;
+    socket.on('data',chunk=>{
+      if(!authorized && (handshakeBytes+=chunk.length)>2048)socket.destroy();
+    });
+    socket.on('close',()=>{
+      clearTimeout(deadline);
+      if(client===socket){
+        client=null;
+        for(const pane of panes.values())pane.client=null;
+        checkIdle(true);
+      }
+    });
+    read(socket,msg=>{
+      if(authorized)return void handle(socket,msg);
+      if(!hello && /^[a-f0-9]{64}$/.test(msg.hello)){
+        hello=msg.hello;
+        return send(socket,{challenge,proof:proof(secret,'host',hello)});
+      }
+      if(!hello || msg.proof!==proof(secret,'desktop',challenge) || (client && !client.destroyed))
+        return socket.destroy();
+      authorized=true;
+      client=socket;
+      clearTimeout(deadline);
+      checkIdle();
+      send(socket,{ready:true});
+    });
+  });
+  server.maxConnections=8;
+  server.listen(endpoint(secret),()=>{
+    checkIdle();
+    process.send?.('ready',()=>process.disconnect());
+  });
+}
+if(require.main===module)process.once('message',serve);
+module.exports={nonce,endpoint,proof,send,read};
