@@ -3,6 +3,7 @@ import OmuxSessions
 
 let usage = """
 Usage: omuxctl ping | workspaces | terminals | events
+       omuxctl claude-teams
        omuxctl open <folder>
        omuxctl select <workspace-id>
        omuxctl split <left|right|up|down> [workspace-id]
@@ -126,6 +127,12 @@ func parseBrowser(_ arguments: [String]) -> LocalBrowserCommand? {
 
 let arguments = Array(CommandLine.arguments.dropFirst())
 switch arguments {
+case ["claude-teams"]:
+    setenv("CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS", "1", 1)
+    let argv = [strdup("claude"), strdup("--teammate-mode"), strdup("in-process"), nil]
+    execvp("claude", argv)
+    perror("Unable to launch Claude Code")
+    exit(1)
 case ["--help"], ["-h"]:
     print(usage)
     exit(0)

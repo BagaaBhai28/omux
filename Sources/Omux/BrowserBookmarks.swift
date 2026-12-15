@@ -39,6 +39,10 @@ struct BrowserBookmarksView: View {
             HStack {
                 Text("Browser Bookmarks").font(.headline)
                 Spacer()
+                Button("History…") {
+                    do { try importHistory() }
+                    catch { self.error = "Select a history or session JSON export or a URL list up to 4 MB." }
+                }
                 Button("Import Bookmarks…") { picking = true }
             }
             TextField("Search bookmarks", text: $search)

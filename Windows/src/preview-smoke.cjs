@@ -41,8 +41,28 @@ async function exerciseLayout(restoring, recovering) {
     });
   }
 
-  await waitFor('Start both shell profiles', () => panes().length === (restoring ? 2 : 1) &&
-    panes().every(pane => pane.dataset.state === 'running'));
+  await waitFor('Start the saved terminal panes', () => {
+    const visible = panes();
+    const failed = visible.find(pane => pane.dataset.state === 'error');
+    if (failed) {
+      throw new Error(`Shell startup failed for ${failed.dataset.profile}. ${failed.querySelector('.pane-status').textContent}`);
+    }
+    return visible.length === (restoring ? 2 : 1) && visible.every(pane => pane.dataset.state === 'running');
+  });
+  if (['win32','linux'].includes(window.omux.platform)) {
+    const row = find('#tabs [aria-current=true]');
+    const toggle = find('[aria-controls=windows-list]');
+    if (!row || !toggle || getComputedStyle(row).display !== 'grid' ||
+        row.querySelector('strong').textContent !== find('#selected-name').textContent ||
+        !row.querySelector('.activity').textContent || !row.querySelector('small').textContent) {
+      throw new Error('The active Windows row must show its title, activity and folder.');
+    }
+    const width = find('#panes').clientWidth;
+    toggle.click();
+    if (find('#panes').clientWidth <= width) throw new Error('Collapsing Windows did not expand the terminal.');
+    toggle.click();
+    if (find('#panes').clientWidth !== width) throw new Error('Restoring Windows changed the layout.');
+  }
   const notice = find('#workspace-recovery');
   if (recovering ? notice.hidden || notice.textContent !== 'Recovered the previous workspace layout.' : !notice.hidden) {
     throw new Error('The workspace recovery notice did not match the saved layout state.');
@@ -109,12 +129,21 @@ async function exerciseLayout(restoring, recovering) {
   shortcut(active().querySelector('textarea'), 'E');
   if (!find('.split.rows') || panes().length !== 2) throw new Error('The split-down shortcut did not create a pane.');
   shortcut(active().querySelector('textarea'), 'W');
+  if (find('#protect').open) {
+    find('#protect button[value="end"]').click();
+    await waitFor('Close confirmed terminal', () => !find('#protect').open && panes().length === 1);
+  }
   if (tabs().length !== 2 || panes().length !== 1) throw new Error('The close shortcut did not close the active pane.');
   shortcut(find('#new-tab'), 'PageUp', false);
   if (panes()[0] !== first) throw new Error('The previous-tab shortcut did not select the original tab.');
   shortcut(active().querySelector('textarea'), 'PageDown', false);
   if (panes().length !== 1) throw new Error('The next-tab shortcut did not select the new tab.');
   shortcut(active().querySelector('textarea'), 'W');
+  if (find('#protect').open) {
+    find('#protect button[value="end"]').click();
+    await waitFor('Close confirmed terminal', () => !find('#protect').open && panes().length === 1);
+  }
+  await waitFor('Close confirmed tab', () => tabs().length === 1);
   if (tabs().length !== 1 || panes()[0] !== first) throw new Error('The close shortcut did not close the last pane and its tab.');
   if (active() !== second) shortcut(active().querySelector('textarea'), 'PageDown');
   await waitForPaneFocus(second, 'Save the active Command Prompt pane for workspace restore');

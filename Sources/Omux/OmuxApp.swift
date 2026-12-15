@@ -7,9 +7,16 @@ struct OmuxApp: App {
     @ViewState private var windows = WorkspaceWindows()
     @ViewState private var updates = DesktopUpdates()
 
+    private var menuIcon: NSImage {
+        let image = NSApp?.applicationIconImage?.copy() as? NSImage ?? NSImage()
+        image.size = NSSize(width: 18, height: 18)
+        return image
+    }
+
     var body: some Scene {
         WindowGroup("omux", id: "workspace", for: UUID.self) { $id in
             WorkspaceWindowContent(windows: windows, id: id, delegate: delegate, updates: updates)
+                .environment(delegate.network)
                 .task { updates.start() }
         } defaultValue: {
             WorkspaceWindows.primaryID
@@ -17,6 +24,11 @@ struct OmuxApp: App {
         .defaultSize(width: 1140, height: 720)
         .windowToolbarStyle(.unifiedCompact)
         .commands { WorkspaceCommands(windows: windows, updates: updates) }
+        MenuBarExtra {
+            AccessMenu(network: delegate.network, windows: windows)
+        } label: {
+            Image(nsImage: menuIcon).accessibilityLabel("Omux")
+        }
         Settings {
             TabView {
                 TerminalSettingsView().tabItem { Label("Terminal", systemImage: "terminal") }
@@ -24,6 +36,59 @@ struct OmuxApp: App {
             }
             .preferredColorScheme(.dark)
         }
+    }
+}
+
+private struct AccessMenu: View {
+    let network: EmbeddedNetwork
+    let windows: WorkspaceWindows
+    @AppStorage(TailscaleSession.preference) private var automatic = false
+
+    private func open(access: Bool) {
+        let model = windows.active
+        NSApp.activate(ignoringOtherApps: true)
+        windows.raiseActiveWindow()
+        if access { model.showsMobileAccess = true }
+    }
+
+    var body: some View {
+        let host = windows.services.mobileAccess
+        Text("Omux · " + (!host.enabled ? "Mobile access off" : host.isSuspended ? "Paused" : "Mobile access on"))
+        if host.enabled {
+            Text("\(host.clientCount) connected · \(host.devices.count) paired")
+            if let address = host.approvedAddress {
+                Text(MobileAccessView.isPrivateTunnelAddress(address) ? "Network · Tailscale" : "Network · Local")
+            }
+        }
+        Divider()
+        Button("Open Omux") { open(access: false) }
+        Button("Mobile Access & Devices…") { open(access: true) }
+        Menu("Remote Access") {
+            if network.available {
+                if !network.status.isEmpty { Text(network.status) }
+                if network.running {
+                    if let login = network.login {
+                        Button("Sign in to Tailscale…") { NSWorkspace.shared.open(login) }
+                    }
+                    Button("Stop Built-in Tailscale") { network.stop() }
+                } else if !host.enabled {
+                    Button("Set Up Mobile Access…") { open(access: true) }
+                } else {
+                    Button("Start Built-in Tailscale…") { network.start(host) }
+                        .disabled(automatic || host.approvedAddress != nil)
+                }
+                Divider()
+            }
+            Toggle("Connect Tailscale while Omux is open", isOn: $automatic).disabled(network.running)
+            Button("Open Tailscale") { NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications/Tailscale.app")) }
+            Button("Menu Bar Settings…") {
+                if let url = URL(string: "x-apple.systempreferences:com.apple.ControlCenter-Settings.extension") {
+                    NSWorkspace.shared.open(url)
+                }
+            }
+        }
+        Divider()
+        Button("Quit Omux") { NSApp.terminate(nil) }.keyboardShortcut("q")
     }
 }
 
@@ -42,6 +107,7 @@ private struct WorkspaceWindowContent: View {
             .frame(minWidth: 720, minHeight: 460)
             .background(WorkspaceWindowProbe { window in windows.register(window, as: id) })
             .onAppear {
+                windows.workspaceAppeared(id)
                 delegate.windows = windows
                 delegate.openWorkspaceWindow = { [weak manager = windows] in
                     if let manager { showWindow(id: "workspace", value: manager.newWindow()) }
@@ -57,7 +123,10 @@ private struct WorkspaceWindowContent: View {
             }
             .onChange(of: model.account.identity?.id) { _, _ in windows.updateSharing() }
             .onChange(of: connectTailscale) { _, enabled in delegate.tailscale.update(enabled: enabled) }
-            .onChange(of: model.mobileAccess.enabled) { _, _ in windows.updateSharing() }
+            .onChange(of: model.mobileAccess.enabled) { _, enabled in
+                if !enabled { delegate.network.stop() }
+                windows.updateSharing()
+            }
     }
 }
 
@@ -246,8 +315,11 @@ private struct WorkspaceCommands: Commands {
         }
         CommandGroup(after: .appInfo) {
             Button("Check for Updates…", action: updates.check)
-                .disabled(!updates.canCheck)
-            Button("Account…") { model.showsAccount = true }
+                .disabled(!updates.canCheck && !updates.ready)
+            Toggle("Automatically Download Updates", isOn: Binding(
+                get: { updates.automatic }, set: { updates.setAutomatic($0) }
+            )).disabled(!updates.configured)
+            Button("Account…") { model.openAccount() }
             Button("Mobile Access…") { model.showsMobileAccess = true }
         }
     }
@@ -275,13 +347,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var chordPrefix: (stroke: KeyboardShortcut, window: Int, deadline: TimeInterval)?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        shortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown]) { [weak self] event in
+        shortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown, .cursorUpdate, .mouseMoved]) { [weak self] event in
             let consumed = MainActor.assumeIsolated {
                 guard let self else { return false }
+                if event.type == .cursorUpdate || event.type == .mouseMoved {
+                    guard let content = event.window?.contentView,
+                          let hit = content.hitTest(content.superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow),
+                          hit is ShellView || hit.superview is ShellView else { return false }
+                    NSCursor.arrow.set()
+                    return event.type == .cursorUpdate
+                }
                 self.trackShortcuts(event)
                 if self.consumeChord(event) { return true }
                 guard event.type == .keyDown, let window = NSApp.keyWindow, window.attachedSheet == nil,
                       let shell = window.firstResponder as? ShellView else { return false }
+                if event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command,
+                   event.charactersIgnoringModifiers == "c", shell.selectionActive {
+                    shell.copy(shell)
+                    return true
+                }
                 return shell.handleShiftReturn(event)
             }
             return consumed ? nil : event
@@ -389,18 +473,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        windows?.prepareToQuit() == false ? .terminateCancel : .terminateNow
+        guard let windows else { return .terminateNow }
+        let account = windows.services.account
+        if account.refreshingSession {
+            Task { @MainActor in
+                await account.finishSessionRefresh()
+                sender.reply(toApplicationShouldTerminate: windows.prepareToQuit())
+            }
+            return .terminateLater
+        }
+        return windows.prepareToQuit() ? .terminateNow : .terminateCancel
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
     }
 
+    let network = EmbeddedNetwork()
     let tailscale = TailscaleSession()
 
     func applicationWillTerminate(_ notification: Notification) {
         revealHints?.cancel()
         if let shortcutMonitor { NSEvent.removeMonitor(shortcutMonitor) }
+        network.stop()
         windows?.shutdown()
         tailscale.stop()
     }

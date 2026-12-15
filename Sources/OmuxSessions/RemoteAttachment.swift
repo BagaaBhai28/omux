@@ -3,7 +3,7 @@ import Foundation
 @MainActor
 final class RemoteAttachment {
     private static let chunkLimit = 256 * 1024
-    private static let fileLimit = 16 * 1024 * 1024
+    static let fileLimit = 64 * 1024 * 1024
 
     let sessionID: UUID
     let file: URL
@@ -39,7 +39,7 @@ final class RemoteAttachment {
             throw RemoteSessionError.rejected("This attachment chunk is invalid.")
         }
         guard received <= Self.fileLimit - bytes.count else {
-            throw RemoteSessionError.rejected("Choose a file up to 16 MB.")
+            throw RemoteSessionError.rejected("Choose a file up to 64 MB.")
         }
         try handle.write(contentsOf: bytes)
         received += bytes.count

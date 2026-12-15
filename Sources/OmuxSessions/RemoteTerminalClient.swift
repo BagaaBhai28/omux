@@ -166,16 +166,16 @@ public final class RemoteTerminalClient {
     func request(_ operation: RemoteRequest.Operation, sessionID: UUID? = nil, bytes: Data? = nil,
                  attentionID: UUID? = nil, replyID: UUID? = nil,
                  includeAppearance: Bool? = nil, includeScrollback: Bool? = nil, attachmentName: String? = nil,
-                 uploadFolder: String? = nil, uploadConflict: String? = nil,
+                 pasteUpload: Bool? = nil, uploadFolder: String? = nil, uploadConflict: String? = nil,
                  approvalToken: Data? = nil, approveCommand: Bool? = nil,
-                 previewPort: UInt16? = nil, timeout: Duration = .seconds(8)) async throws -> RemoteReply {
+                 reviewKind: String? = nil, previewPort: UInt16? = nil, timeout: Duration = .seconds(8)) async throws -> RemoteReply {
         guard connected, let peer, pending.count < 8 else { throw RemoteSessionError.disconnected }
         let id = UUID()
         let request = RemoteRequest(id: id, operation: operation, sessionID: sessionID, bytes: bytes,
                                     attentionID: attentionID, replyID: replyID, includeAppearance: includeAppearance,
                                     includeScrollback: includeScrollback, attachmentName: attachmentName,
-                                    uploadFolder: uploadFolder, uploadConflict: uploadConflict,
-                                    approvalToken: approvalToken, approveCommand: approveCommand, previewPort: previewPort)
+                                    pasteUpload: pasteUpload, uploadFolder: uploadFolder, uploadConflict: uploadConflict,
+                                    approvalToken: approvalToken, approveCommand: approveCommand, reviewKind: reviewKind, previewPort: previewPort)
         let reply = try await withCheckedThrowingContinuation { continuation in
             pending[id] = continuation
             timeouts[id] = Task { [weak self, weak peer] in

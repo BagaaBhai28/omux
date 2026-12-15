@@ -56,6 +56,7 @@ struct SavedWorkspace: Codable {
     var focusedPaneIndex: Int
     let terminalFontSize: Int?
     let terminalScrollback: Int?
+    var creationOrder: Int? = nil
     var mirrorsTmux: Bool? = nil
     var closedAt: Date? = nil
     var templateCommand: String? = nil
@@ -71,6 +72,7 @@ struct SavedWorkspace: Codable {
     init(_ workspace: Workspace, retainShells: Bool = true) {
         workspaceID = retainShells ? workspace.id : nil
         folder = workspace.folder
+        creationOrder = workspace.creationOrder
         name = workspace.name
         note = workspace.note
         group = workspace.group

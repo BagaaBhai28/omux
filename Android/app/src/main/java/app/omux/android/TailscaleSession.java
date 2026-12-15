@@ -1,32 +1,30 @@
 package app.omux.android;
 
 import android.app.Activity;
-import android.app.Application;
 import android.content.Context;
 import android.content.Intent;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
-import android.os.Bundle;
 import android.os.SystemClock;
 
 /** Optional control of the installed Tailscale app through its automation actions. */
-public final class TailscaleSession implements Application.ActivityLifecycleCallbacks {
+public final class TailscaleSession {
     private static final String PACKAGE = "com.tailscale.ipn";
     private static final String PREF = "follow-omnix";
     private static final long CONNECT_COOLDOWN_MS = 5_000;
-    private static TailscaleSession instance;
-    private final Context context;
-    private long lastConnectRequest = -CONNECT_COOLDOWN_MS;
+    private static long lastConnectRequest = -CONNECT_COOLDOWN_MS;
 
-    private TailscaleSession(Context context) {
-        this.context = context;
-    }
-
-    public static void install(Activity activity) {
-        if (instance != null) return;
-        instance = new TailscaleSession(activity.getApplicationContext());
-        activity.getApplication().registerActivityLifecycleCallbacks(instance);
+    static boolean isRemote(String host) {
+        String name = host.toLowerCase(java.util.Locale.ROOT);
+        if (name.endsWith(".ts.net")) return true;
+        String[] parts = name.split("\\.");
+        if (parts.length != 4 || !parts[0].equals("100")) return false;
+        for (String part : parts) {
+            if (!part.matches("[0-9]{1,3}") || Integer.parseInt(part) > 255) return false;
+        }
+        int range = Integer.parseInt(parts[1]);
+        return range >= 64 && range <= 127;
     }
 
     static boolean enabled(Context context) {
@@ -34,32 +32,28 @@ public final class TailscaleSession implements Application.ActivityLifecycleCall
     }
 
     static void setEnabled(Activity activity, boolean enabled) {
-        install(activity);
         activity.getSharedPreferences("tailscale", Context.MODE_PRIVATE).edit().putBoolean(PREF, enabled).apply();
-        if (enabled) instance.connect();
     }
 
-    @Override public void onActivityStarted(Activity activity) {
-        if (enabled(context)) connect();
-    }
-
-    @Override public void onActivityCreated(Activity activity, Bundle state) {}
-    @Override public void onActivityResumed(Activity activity) {}
-    @Override public void onActivityPaused(Activity activity) {}
-    @Override public void onActivityStopped(Activity activity) {}
-    @Override public void onActivitySaveInstanceState(Activity activity, Bundle state) {}
-    @Override public void onActivityDestroyed(Activity activity) {}
-
-    private void connect() {
+    // Called on the terminal connection worker, never on app launch.
+    static void prepare(Context context, Pairing pairing) {
+        if (!enabled(context) || !isRemote(pairing.host())) return;
         long now = SystemClock.elapsedRealtime();
-        if (now - lastConnectRequest < CONNECT_COOLDOWN_MS || hasActiveVPN()) return;
+        if (now - lastConnectRequest < CONNECT_COOLDOWN_MS || hasActiveVPN(context)) return;
         Intent command = new Intent(PACKAGE + ".CONNECT_VPN").setPackage(PACKAGE);
         if (context.getPackageManager().queryBroadcastReceivers(command, 0).isEmpty()) return;
         lastConnectRequest = now;
-        context.sendBroadcast(command);
+        try {
+            context.sendBroadcast(command);
+            for (int i = 0; i < 20 && !hasActiveVPN(context); i++) Thread.sleep(200);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        } catch (SecurityException denied) {
+            // Manual connection remains available through Open Tailscale.
+        }
     }
 
-    private boolean hasActiveVPN() {
+    private static boolean hasActiveVPN(Context context) {
         ConnectivityManager manager = context.getSystemService(ConnectivityManager.class);
         if (manager == null) return true;
         for (Network network : manager.getAllNetworks()) {

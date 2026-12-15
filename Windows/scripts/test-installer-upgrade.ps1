@@ -94,7 +94,13 @@ try {
         throw 'Activation rollback changed the installed executable or workspace data.'
     }
 
-    $env:OMUX_USER_DATA_DIR = $appData
+    # Use a profile with a missing project so the running app can exit without a live-session prompt.
+    $runningData = Join-Path $root 'Running app data'
+    New-Item -ItemType Directory -Path $runningData | Out-Null
+    $runningLayout = Get-Content -LiteralPath $layout -Raw | ConvertFrom-Json
+    $runningLayout.folder = Join-Path $root 'Missing project'
+    $runningLayout | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8NoBOM -LiteralPath (Join-Path $runningData 'workspace-v1.json')
+    $env:OMUX_USER_DATA_DIR = $runningData
     $stdout = Join-Path $root 'running.log'
     $stderr = Join-Path $root 'running.err'
     $app = Start-Process -FilePath $exe -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
@@ -114,6 +120,7 @@ try {
     if (-not $app.CloseMainWindow() -or -not $app.WaitForExit(30000)) {
         throw 'The app did not close normally after the running-app check.'
     }
+    $env:OMUX_USER_DATA_DIR = $appData
     $env:OMUX_VERIFY_RESTORE = '1'
     $env:OMUX_VERIFY_RECOVERY = '0'
     $app = Start-Process -FilePath $exe -ArgumentList '--verify-preview' -PassThru `
@@ -121,7 +128,29 @@ try {
     if (-not $app.WaitForExit(120000) -or $app.ExitCode -ne 0) { throw 'The upgraded preview failed to reopen its workspace.' }
     $report = Get-Content -LiteralPath (Join-Path $appData 'restore-check.json') -Raw | ConvertFrom-Json
     if (-not $report.restored -or $report.recovered) { throw 'The upgraded preview did not restore the saved split.' }
-    Write-Host 'PASS: closed-app upgrade, activation rollback, running-app cancellation, and workspace restore.'
+    $hostPath = Join-Path $install 'resources/omux-node.exe'
+    $probe = Join-Path $root 'hold-host.cjs'
+    $ready = Join-Path $root 'host-ready'
+    Set-Content -LiteralPath $probe -Value "require('node:fs').writeFileSync(process.argv[2], 'ready'); setInterval(() => {}, 1000);"
+    $helper = Start-Process -FilePath $hostPath -ArgumentList ('"{0}" "{1}"' -f $probe, $ready) -PassThru
+    try {
+        $deadline = [DateTime]::UtcNow.AddSeconds(15)
+        while (-not (Test-Path -LiteralPath $ready)) {
+            if ($helper.HasExited -or [DateTime]::UtcNow -ge $deadline) { throw 'The terminal helper did not start.' }
+            Start-Sleep -Milliseconds 100
+        }
+        $attempt = Start-Process -FilePath $uninstaller -ArgumentList '/S' -PassThru -Wait
+        if ($attempt.ExitCode -eq 0 -or $helper.HasExited -or
+            -not (Test-Path -LiteralPath $hostPath) -or
+            (Get-FileHash -LiteralPath $exe).Hash -ne $exeHash) {
+            throw 'Uninstall did not stop before changing the installation with the terminal helper running.'
+        }
+        Assert-Registration 'Running-helper uninstall cancellation'
+    } finally {
+        if (-not $helper.HasExited) { Stop-Process -Id $helper.Id -Force }
+        $null = $helper.WaitForExit(5000)
+    }
+    Write-Host 'PASS: closed-app upgrade, activation rollback, running-app cancellation, workspace restore, and running-helper uninstall cancellation.'
 } catch {
     Get-ChildItem -LiteralPath $root -Include '*.log', '*.err' -File -Recurse | ForEach-Object {
         Get-Content -LiteralPath $_.FullName

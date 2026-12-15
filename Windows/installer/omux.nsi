@@ -1,5 +1,5 @@
 Unicode true
-SetCompressor /SOLID lzma
+SetCompressor /SOLID zlib
 !include "FileFunc.nsh"
 !include "LogicLib.nsh"
 !include "StrFunc.nsh"
@@ -25,6 +25,7 @@ Var Transaction
 Var PendingShortcut
 Var FailureMessage
 Var FailureExit
+Var UpdatePID
 
 !macro IfOmuxDirectory DIRECTORY
   System::Call 'kernel32::GetFileAttributesW(w "${DIRECTORY}") i.r0'
@@ -35,6 +36,18 @@ Var FailureExit
 !include "${MANIFEST}"
 
 Function .onInit
+  ${GetParameters} $0
+  ${GetOptions} $0 "/UPDATEPID=" $UpdatePID
+  StrCmp $UpdatePID "" updaterFinished
+  SetSilent silent
+  System::Call 'kernel32::OpenProcess(i 0x100000, i 0, i $UpdatePID) p.r1'
+  StrCmp $1 0 updaterFinished
+  System::Call 'kernel32::WaitForSingleObject(p r1, i 60000) i.r2'
+  System::Call 'kernel32::CloseHandle(p r1)'
+  StrCmp $2 0 updaterFinished
+  Abort
+updaterFinished:
+  ClearErrors
   SetShellVarContext current
   System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Local\OmuxWindowsPreviewSetup") p.r0 ?e'
   Pop $1
@@ -257,9 +270,24 @@ Section "Install Omux"
     Quit
 
   done:
+    StrCmp $UpdatePID "" leave
+    SetOutPath "$INSTDIR"
+    Exec '"$INSTDIR\Omux.exe"'
+  leave:
 SectionEnd
 
 Section "Uninstall"
+  ; Do not partially uninstall a running terminal host.
+  IfFileExists "$INSTDIR\resources\omux-node.exe" 0 hostFree
+  System::Call 'kernel32::CreateFileW(w "$INSTDIR\resources\omux-node.exe", i 0x40000000, i 0, p 0, i 3, i 0, p 0) p.r1'
+  StrCmp $1 -1 hostBusy
+  System::Call 'kernel32::CloseHandle(p r1)'
+  Goto hostFree
+hostBusy:
+  MessageBox MB_OK|MB_ICONEXCLAMATION "Reopen Omux and choose End sessions and quit before uninstalling." /SD IDOK
+  SetErrorLevel 1
+  Abort
+hostFree:
   SetShellVarContext current
   !insertmacro RemoveOmuxPayload "$INSTDIR"
   ReadRegStr $0 HKCU "${UninstallKey}" "InstallLocation"

@@ -9,6 +9,9 @@
   <script src="xterm.js" defer></script>
   <script src="fit.js" defer></script>
   <script src="renderer.js" defer></script>
+  <script src="qrcode.js" defer></script>
+  <script src="updates.js" defer></script>
+  <script src="mobile.js" defer></script>
   <script src="local-preview.js" defer></script>
 </head>
 <body>
@@ -17,10 +20,11 @@
     <h1>Omux</h1>
     <button id="open-folder" type="button">Open Folder…</button>
     <span id="folder">Home</span>
+    <button id="mobile">Mobile access</button>
+    <button id="account">Account</button>
     <button id="show-preview" type="button" aria-controls="local-preview" aria-expanded="false">Web Preview</button>
   </header>
   <div class="toolbar">
-    <nav id="tabs" aria-label="Workspace tabs" title="Switch tabs with Ctrl+Page Up or Ctrl+Page Down" aria-keyshortcuts="Control+PageUp Control+PageDown"></nav>
     <button id="new-tab" type="button" title="New terminal tab (Ctrl+Shift+T)" aria-keyshortcuts="Control+Shift+T">New Tab</button>
     <div class="actions">
       <select id="profile" aria-label="Shell for new terminals">
@@ -32,12 +36,98 @@
       <button id="split-down" type="button" title="Split down (Ctrl+Shift+E)" aria-keyshortcuts="Control+Shift+E">Split Down</button>
     </div>
   </div>
-  <main id="panes" aria-label="Terminal panes" aria-keyshortcuts="Control+Shift+PageUp Control+Shift+PageDown"></main>
+  <section class="desk">
+    <div class="rail">
+      <strong>Workspaces</strong>
+      <button id="add-project" disabled>Add folder…</button>
+      <span id="branch" hidden></span>
+    <nav id="tabs" aria-label="Workspace tabs" title="Switch tabs with Ctrl+Page Up or Ctrl+Page Down" aria-keyshortcuts="Control+PageUp Control+PageDown"></nav>
+      <div class="rail-actions">
+        <button id="rename" disabled>Rename</button>
+        <button id="up" aria-label="Move up" disabled>↑</button>
+        <button id="down" aria-label="Move down" disabled>↓</button>
+      </div>
+    </div>
+    <main id="panes" aria-label="Terminal panes" aria-keyshortcuts="Control+Shift+PageUp Control+Shift+PageDown"></main>
+  </section>
+  <dialog id="notifications" aria-labelledby="notification-title">
+    <form method="dialog" class="heading">
+      <h2 id="notification-title">Notifications</h2>
+      <button type="button" id="clear-alerts">Clear all</button>
+      <button>Done</button>
+    </form>
+    <div id="notification-list"></div>
+  </dialog>
+  <dialog id="protect">
+    <form method="dialog"><h2>End this terminal session?</h2>
+      <p>Closing stops the shell, including running scripts and idle coding agents.</p>
+      <button value="cancel" autofocus>Keep open</button>
+      <button value="end">End session</button>
+    </form>
+  </dialog>
+  <dialog id="naming">
+    <form method="dialog">
+      <label>Workspace name <input id="workspace-name" maxlength="80" autofocus></label>
+      <button value="save">Save</button>
+      <button value="cancel">Cancel</button>
+    </form>
+  </dialog>
+  <dialog id="connection">
+    <div class="heading"><h2 id="heading"></h2><button id="dismiss">Close</button></div>
+    <div id="phone-error" role="alert"></div>
+    <section id="pair">
+      <p id="phone-status" role="status"></p>
+      <div id="configure">
+        <label>Connection<select id="network"></select></label>
+        <label>Phone access<select id="access"><option value="view">View only</option><option value="control">Strict Mode</option></select></label>
+        <p>View only shows all open terminals. Strict Mode asks each time. After pairing, you can start a Trusted Session.</p>
+        <p>Built-in Tailscale saves its device identity on this PC and disconnects when sharing stops.</p>
+        <button class="primary" id="pair-start">Start pairing</button>
+      </div>
+      <button id="network-login" hidden>Sign in to Tailscale</button>
+      <canvas id="qr" hidden aria-label="Scan this private pairing code in Omnix"></canvas>
+      <div id="trust-panel" hidden>
+        <label>Trusted Session<select id="trust-time"><option value="15">15 minutes</option><option value="60">1 hour</option><option value="480">8 hours</option></select></label>
+        <button id="trust-toggle">Start Trusted Session</button>
+      </div>
+      <div id="sharing" hidden>
+        <label>Local HTTP server port<input id="port" type="number" placeholder="3000" min="1024" max="65535"></label>
+        <p>Only share a development server you trust. Your paired phone will have access for up to 15 minutes.</p>
+        <button id="share">Share with phone</button>
+      </div>
+      <button id="pair-stop" hidden>Disconnect and stop access</button>
+    </section>
+    <section id="identity"><p id="login-state"></p><div id="login">
+        <h3>Sign in to Omnix</h3>
+        <label>Email <input type="email" id="account-email" autocomplete="email" maxlength="254"></label>
+        <button id="email-send">Send sign-in code</button>
+        <div hidden id="email-confirm"><label>Email code <input id="account-code" inputmode="numeric" autocomplete="one-time-code" maxlength="10"></label>
+          <button id="email-verify">Verify and sign in</button></div>
+        <button id="account-register">Create an Omnix account</button>
+      </div><button id="logout">Sign out</button></section>
+    <section id="history"><div id="records"></div><button id="clear">Clear history</button></section>
+  </dialog>
+  <dialog id="updates" aria-labelledby="update-heading">
+    <h2 id="update-heading">Omux updates</h2>
+    <p id="update-info" role="status"></p>
+    <label><input id="update-auto" type="checkbox">Automatically download updates</label>
+    <button id="update-check">Check for updates</button>
+    <button id="update-action" hidden>Download</button>
+    <button id="update-close">Close</button>
+  </dialog>
   <footer>
+    <button id="update-banner" hidden>Download</button>
+    <button id="update-menu">Updates</button>
     <span id="status" role="status">Loading workspace…</span>
     <span id="workspace-recovery" role="status" hidden></span>
     <span id="runtime"></span>
+    <span id="shell-count"></span>
+    <button id="received">Received</button>
   </footer>
+  <aside id="received-preview" hidden aria-label="Received file preview">
+    <header><strong id="received-title"></strong><button id="close-received">Close</button></header>
+    <div id="received-content"></div>
+  </aside>
   <aside id="local-preview" aria-label="Local web preview" hidden>
     <form id="preview-address">
       <input id="preview-url" type="text" inputmode="url" aria-label="Local server address" placeholder="localhost:3000" required>
