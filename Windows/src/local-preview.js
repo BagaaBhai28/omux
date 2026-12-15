@@ -11,6 +11,22 @@
   const surface = document.getElementById('preview-surface');
   const status = document.getElementById('preview-status');
   let address;
+  const pick = document.createElement('button');
+  pick.type = 'button';
+  pick.textContent = 'Pick';
+  pick.title = 'Design Mode · Pick an element';
+  pick.disabled = true;
+  reload.before(pick);
+  pick.onclick = async () => {
+    pick.disabled = true;
+    display('picking','Click an element or press Esc to cancel.');
+    try { await api.pick(); }
+    catch (error) { if (!panel.hidden) showError(error); }
+    finally {
+      if (status.dataset.state === 'picking') display('ready','');
+      pick.disabled = status.dataset.state !== 'ready';
+    }
+  };
 
   function display(state, message) {
     status.dataset.state = state;
@@ -33,6 +49,7 @@
     if (input.value === address || document.activeElement !== input) input.value = update.address ?? '';
     address = update.address;
     reload.disabled = !address;
+    pick.disabled = update.state !== 'ready';
     display(update.state, update.message);
   });
 
@@ -52,7 +69,7 @@
       await api.close();
       panel.hidden = true;
       address = undefined;
-      reload.disabled = true;
+      reload.disabled = pick.disabled = true;
       display('idle', '');
       show.setAttribute('aria-expanded', 'false');
       show.focus();

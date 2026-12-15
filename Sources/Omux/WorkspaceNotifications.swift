@@ -2,6 +2,7 @@ import SwiftUI
 
 struct WorkspaceNotifications: View {
     let model: AppModel
+    let updates: DesktopUpdates
 
     var body: some View {
         VStack(spacing: 0) {
@@ -45,7 +46,19 @@ struct WorkspaceNotifications: View {
 
             Divider()
 
-            if model.notificationHistory.isEmpty {
+            if updates.updateAvailable {
+                HStack {
+                    Text("Omux " + updates.version + (updates.ready ? " is ready" : " is available"))
+                    Spacer()
+                    Button(updates.label) { model.showsNotifications = false; updates.check() }
+                        .disabled(!updates.canCheck && !updates.ready)
+                }.padding(12)
+                Divider()
+            }
+
+            if model.notificationHistory.isEmpty && updates.updateAvailable {
+                Spacer()
+            } else if model.notificationHistory.isEmpty {
                 ContentUnavailableView(
                     "No notifications yet",
                     systemImage: "bell.slash",
