@@ -8,7 +8,7 @@ const MAX_LAYOUT_BYTES = 64 * 1024;
 const isID = value => typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
 const isProfile = value => process.platform === 'linux'
   ? ['bash','sh'].includes(value)
-  : value === 'powershell' || value === 'cmd' || wslDistribution(value) !== null;
+  : value === 'powershell' || value === 'windows-powershell' || value === 'cmd' || wslDistribution(value) !== null;
 
 function freshWorkspace(folder = null) {
   const tab = { id: randomUUID(), tree: { id: randomUUID(), profile: process.platform === 'linux' ? 'bash' : 'powershell' } };

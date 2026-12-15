@@ -18,7 +18,7 @@ function resolveShell(profile, env = process.env, exists = fs.existsSync) {
   }
   const programFiles = env.ProgramW6432 || env.ProgramFiles || 'C:\\Program Files';
   const pwsh = path.win32.join(programFiles, 'PowerShell', '7', 'pwsh.exe');
-  if (exists(pwsh)) return { name: 'PowerShell 7', file: pwsh, args: ['-NoLogo'] };
+  if (profile === 'powershell' && exists(pwsh)) return { name: 'PowerShell 7', file: pwsh, args: ['-NoLogo'] };
   return {
     name: 'Windows PowerShell',
     file: path.win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),

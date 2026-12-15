@@ -62,6 +62,24 @@ test('an unavailable Command Prompt reports how to retry and leaves the pane reu
   assert.equal(sessions.hasLive(), false);
 });
 
+test('the explicit Windows PowerShell profile persists and bypasses PowerShell 7', { skip: process.platform !== 'win32' }, t => {
+  const folder = temporary(t);
+  const file = path.join(folder, 'workspace.json');
+  const workspace = freshWorkspace(folder);
+  workspace.tabs[0].tree.profile = 'windows-powershell';
+  const env = { SystemRoot: 'D:/Windows', ProgramFiles: 'D:/Program Files' };
+  const shell = resolveShell(workspace.tabs[0].tree.profile, env, () => true);
+  assert.deepEqual(shell, {
+    name: 'Windows PowerShell',
+    file: path.win32.join(env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+    args: ['-NoLogo']
+  });
+  assert.equal(resolveShell('powershell', env, () => true).name, 'PowerShell 7');
+  assert.equal(resolveShell('powershell', env, () => false).name, 'Windows PowerShell');
+  saveWorkspace(file, workspace);
+  assert.deepEqual(loadWorkspace(file), { workspace, recovery: null });
+});
+
 test('terminal sessions isolate output and input, coalesce resize, and close independently', async t => {
   const folder = temporary(t);
   const events = [];
@@ -444,4 +462,13 @@ test('only explicit workspace pins survive layout validation', () => {
   const restored = validateWorkspace(JSON.parse(JSON.stringify(layout)), null);
   assert.equal(restored.tabs[0].pinned, true);
   assert.equal(restored.tabs[1].pinned, undefined);
+});
+
+test('Linux retains Bash and sh and rejects Windows PowerShell', { skip: process.platform !== 'linux' }, () => {
+  const workspace = freshWorkspace();
+  assert.equal(workspace.tabs[0].tree.profile, 'bash');
+  workspace.tabs[0].tree.profile = 'sh';
+  assert.equal(validateWorkspace(workspace, null).tabs[0].tree.profile, 'sh');
+  workspace.tabs[0].tree.profile = 'windows-powershell';
+  assert.throws(() => validateWorkspace(workspace, null), /Invalid terminal pane/);
 });

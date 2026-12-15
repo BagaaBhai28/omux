@@ -18,6 +18,7 @@
   function shellName(profile) {
     if (api.platform === 'linux') return profile === 'bash' ? 'Bash' : 'System shell';
     if (profile.startsWith('wsl:')) return 'WSL — ' + profile.slice(4);
+    if (profile === 'windows-powershell') return 'Windows PowerShell';
     return profile === 'cmd' ? 'Command Prompt' : 'PowerShell';
   }
   const newPane = profile => ({ id: crypto.randomUUID(), profile });
@@ -537,7 +538,7 @@
         const mode = 'claude --teammate-mode in-process';
         const flag = 'CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS';
         const profile = pane?.model.profile;
-        const command = profile === 'powershell' ? 'cmd.exe /d /c "set '+flag+'=1&& '+mode+'"' :
+        const command = (profile === 'powershell' || profile === 'windows-powershell') ? 'cmd.exe /d /c "set '+flag+'=1&& '+mode+'"' :
           profile === 'cmd' ? 'cmd /d /c "set '+flag+'=1&& '+mode+'"' : 'env '+flag+'=1 '+mode;
         commands.unshift({name:'Claude Code Teams',command});
         if (!search.isConnected || !palette.open || !session) return;

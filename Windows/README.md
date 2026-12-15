@@ -53,9 +53,10 @@ In Web Preview, open a local page and click **Pick** to inspect an element. Revi
 
 1. Use **Open Folder…** to select the starting directory. Opening a different
   folder closes the existing shells after confirmation.
-2. Use the shell picker to choose **PowerShell**, **Command Prompt**, or one
-   of the installed **WSL** distributions. PowerShell uses PowerShell 7 when
-   installed and falls back to Windows PowerShell.
+2. Use the shell picker to choose **PowerShell**, **Windows PowerShell**,
+   **Command Prompt**, or an installed **WSL** distribution. **PowerShell**
+   prefers PowerShell 7 and uses the built-in shell when PowerShell 7 is absent.
+   Choose **Windows PowerShell** to open the built-in shell directly.
 3. Click **New Tab** for another terminal or **Split Right** or **Split Down**
    to keep two terminals visible. The picker applies to the new terminal.
 4. Click a pane to focus it. Drag the divider or focus it and use the arrow keys
