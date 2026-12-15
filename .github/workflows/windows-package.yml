@@ -1,6 +1,7 @@
 name: Windows preview package
 
 on:
+  workflow_dispatch:
   workflow_call:
     outputs:
       artifact-id:
@@ -37,6 +38,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npm test
       - name: Build the Windows x64 preview installer
+        env:
+          OMUX_UPDATE_PUBLIC_KEY: ${{ vars.OMUX_UPDATE_PUBLIC_KEY }}
         run: |
           $nsis = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
           if (-not (Test-Path $nsis)) {

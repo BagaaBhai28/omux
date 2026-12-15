@@ -1,8 +1,11 @@
 # Publishing in-app updates
 
-On macOS, the download icon with a blue dot appears in the top-right toolbar when Omux finds a compatible update. Click it to see the version and release notes, then choose **Install Update** to start the download. Omux shows progress and asks you to **Install and Relaunch** when the update is ready. If you choose **Remind Me Later**, or a download fails, use the toolbar button to reopen the updater. You can also use **Omux → Check for Updates…** at any time.
+On update-enabled builds from v0.2.0, a new stable release triggers a desktop notification when permitted. The bottom-left download stays available until the update is ready. Save work before choosing **Install and Relaunch**.
 
-If an older Mac build says its updates are unavailable, download the first update-enabled release and replace your existing Omux app in Applications once. Future updates can be installed inside Omux.
+- **Mac** — Open **Omux → Check for Updates…** or turn on **Automatically Download Updates**. Sparkle can finish a background update when you quit.
+- **Windows and Linux** — Open **Updates** at the bottom left to check manually or enable background downloads. Omux checks at startup and every six hours while running. Automatic downloads do not force a restart.
+
+Older builds without a compatible updater need one manual installation from the release page. Local test builds using a temporary key need a manual switch to production builds as well.
 
 ## macOS
 
@@ -19,8 +22,8 @@ Before tagging the first update-enabled release, configure these repository secr
 
 Create and back up a dedicated EdDSA key with Sparkle’s `generate_keys` tool. Set the repository Actions **variable** `OMUX_UPDATE_PUBLIC_KEY` to the matching public key from `generate_keys -p`. Keep using the same Sparkle key and Developer ID identity for subsequent releases. Store the private key in the signing environment and a secure backup. [Sparkle signing guide](https://sparkle-project.org/documentation/#3-segue-for-security-concerns)
 
-1. Tag the release to run the packaging workflow. It signs and notarizes the Mac app, generates and verifies `appcast.xml`, and builds and tests the Windows installer from the same tag. The draft contains both desktop packages, the appcast, the Windows verification record, and checksums. The appcast points to the Mac ZIP for that specific tag. [Apple’s notarization guide](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)
-2. Test the download on a clean Mac. To test the update before exposing it to users, build a copy of the preceding release with an isolated HTTPS feed. Serve the candidate ZIP and a signed appcast that points to it on that HTTPS host. Verify the blue dot, deferring, downloading, and relaunching before promoting the public draft.
+1. Tag the release to run the packaging workflow. It signs and notarizes the Mac app, generates and verifies `appcast.xml`, and builds and tests the Windows installer from the same tag. The draft contains all three desktop packages, the signed desktop manifest, the appcast, the Windows verification record, and checksums. The appcast points to the Mac ZIP for that specific tag. [Apple’s notarization guide](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)
+2. Test the download on a clean Mac. To test the update before exposing it to users, build a copy of the preceding release with an isolated HTTPS feed. Serve the candidate ZIP and a signed appcast that points to it on that HTTPS host. Verify the bottom-left download action, deferring, downloading, and relaunching before promoting the public draft.
 3. When ready to offer the update to installed copies, open the GitHub release draft, confirm it contains `appcast.xml` and `omux-macos-arm64.zip`, clear **Set as a pre-release**, select **Set as the latest release**, and publish. The app checks `/releases/latest/download/appcast.xml` on the repository. Drafts and prereleases stay outside that feed. [GitHub release links](https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases)
 
 For a build using your own HTTPS feed, supply the URL and key explicitly. Keep the build number increasing across releases. [Sparkle publishing guide](https://sparkle-project.org/documentation/publishing/)
@@ -39,9 +42,15 @@ New release builds derive their feed URL from the current GitHub repository: `ht
 
 For a custom feed, publish the signed appcast and the exact notarized ZIP it references at the configured HTTPS URLs.
 
-## Windows preview
+## Windows and Linux
 
-Confirm the draft includes the Windows x64 setup executable and that its SHA-256 matches the corresponding line in `SHA256SUMS.txt`. Test install, launch, workspace restore, and uninstall on a clean Windows 11 x64 machine using the [Windows verification guide](../Windows/README.md#verify-the-preview). The preview installer is unsigned. Users install new Windows versions manually.
+Match the stable tag (for example `v0.2.0`) to the version in `Windows/package.json` and its lockfile. Both x64 builds embed the same `OMUX_UPDATE_PUBLIC_KEY` as the Mac build. The release workflow signs the version, names, lengths and SHA-256 hashes of both installers using `OMUX_UPDATE_PRIVATE_KEY`. Include `desktop-updates.json` alongside both installers in the same stable release. Clients verify the signature before downloading and recheck the installer before starting it. Keep the signing identity stable across releases.
+
+On Linux test the installer as a normal desktop user, including a terminal, keyring access, notification, upgrade and restart. [Linux instructions](../Windows/README.md#linux-x64)
+
+### Windows preview
+
+Confirm the draft includes the Windows x64 setup executable and that its SHA-256 matches the corresponding line in `SHA256SUMS.txt`. Test install, launch, workspace restore, and uninstall on a clean Windows 11 x64 machine using the [Windows verification guide](../Windows/README.md#verify-the-preview). The preview installer is unsigned. The signed update manifest authenticates in-app downloads separately from Windows publisher signing.
 
 ## Mobile downloads
 

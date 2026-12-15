@@ -27,7 +27,7 @@ test('shell profiles use system paths and prefer PowerShell 7', () => {
   assert.equal(resolveShell('cmd', env).file, 'C:\\Windows\\System32\\cmd.exe');
 });
 
-test('the explicit Windows PowerShell profile persists and bypasses PowerShell 7', t => {
+test('the explicit Windows PowerShell profile persists and bypasses PowerShell 7', { skip: process.platform !== 'win32' }, t => {
   const folder = temporary(t);
   const file = path.join(folder, 'workspace.json');
   const workspace = freshWorkspace(folder);
@@ -346,4 +346,32 @@ test('workspace IPC reports recovery, rejects other windows and frames, and pres
   assert.equal(await handlers.get('workspace:open')(event), null);
   window.emit('closed');
   assert.equal(handlers.size, 0);
+});
+
+test('workspace names and order survive a layout save', t => {
+  const folder = temporary(t);
+  const file = path.join(folder, 'workspace.json');
+  const layout = freshWorkspace(folder);
+  layout.tabs[0].name = '  Build\n  ';
+  layout.tabs.unshift({ ...freshWorkspace(folder).tabs[0], name: 'Design' });
+  saveWorkspace(file, layout);
+  assert.deepEqual(loadWorkspace(file).workspace.tabs.map(tab => tab.name), ['Design', 'Build']);
+});
+
+test('only explicit workspace pins survive layout validation', () => {
+  const layout = freshWorkspace();
+  layout.tabs[0].pinned = true;
+  layout.tabs.push({...freshWorkspace().tabs[0], pinned: 'false'});
+  const restored = validateWorkspace(JSON.parse(JSON.stringify(layout)), null);
+  assert.equal(restored.tabs[0].pinned, true);
+  assert.equal(restored.tabs[1].pinned, undefined);
+});
+
+test('Linux retains Bash and sh and rejects Windows PowerShell', { skip: process.platform !== 'linux' }, () => {
+  const workspace = freshWorkspace();
+  assert.equal(workspace.tabs[0].tree.profile, 'bash');
+  workspace.tabs[0].tree.profile = 'sh';
+  assert.equal(validateWorkspace(workspace, null).tabs[0].tree.profile, 'sh');
+  workspace.tabs[0].tree.profile = 'windows-powershell';
+  assert.throws(() => validateWorkspace(workspace, null), /Invalid terminal pane/);
 });

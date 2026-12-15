@@ -40,6 +40,7 @@ import java.util.UUID;
 final class TerminalClient implements Closeable {
     private static final int TIMEOUT_MS = 8000;
     private static final int FRAME_LIMIT = 1_048_576;
+    volatile EmbeddedNetwork.Route embedded;
     private volatile Socket socket = new Socket();
     private boolean closed;
     private static final String KEY_ALIAS = "omux-device-proof-v2";
@@ -117,7 +118,8 @@ final class TerminalClient implements Closeable {
     }
 
     private void establish(Socket socket, Pairing pairing) throws IOException {
-        socket.connect(new InetSocketAddress(pairing.host(), pairing.port()), TIMEOUT_MS);
+        if (embedded != null) embedded.connect(socket, pairing, TIMEOUT_MS);
+        else socket.connect(new InetSocketAddress(pairing.host(), pairing.port()), TIMEOUT_MS);
         socket.setSoTimeout(TIMEOUT_MS);
         socket.setTcpNoDelay(true);
 

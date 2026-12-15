@@ -100,7 +100,11 @@ struct DesktopAccountMenu: View {
 
     var body: some View {
         ToolButton(icon: "person.crop.circle", title: "Account", avatar: model.account.avatar) {
-            showsMenu.toggle()
+            if !signedIn && !model.account.needsKeychainAccess {
+                model.openAccount()
+            } else {
+                showsMenu.toggle()
+            }
         }
         .popover(isPresented: $showsMenu, arrowEdge: .top) {
             VStack(alignment: .leading, spacing: 5) {
@@ -114,7 +118,7 @@ struct DesktopAccountMenu: View {
                     (model.account.needsKeychainAccess ? "Unlock Saved Sign-In…" : "Sign In…")
                 UtilityMenuRow(title: accountTitle, icon: "person.crop.circle") {
                     showsMenu = false
-                    model.showsAccount = true
+                    model.openAccount()
                 }
                 UtilityMenuRow(title: "Settings…", icon: "gearshape") {
                     showsMenu = false
@@ -135,8 +139,8 @@ struct DesktopAccountMenu: View {
                   secondaryButton: .destructive(Text(action.rawValue)) {
                       Task {
                           await model.account.signOut()
-                          model.showsAccount = true
-                          if action == .switchAccount { await model.account.startSignIn(chooseAccount: true) }
+                          model.openAccount(chooseAccount: true)
+
                       }
                   })
         }

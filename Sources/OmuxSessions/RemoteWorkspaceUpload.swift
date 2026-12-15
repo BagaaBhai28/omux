@@ -6,6 +6,8 @@ final class RemoteWorkspaceUpload {
     enum NameConflict: Error { case exists }
     private enum Conflict: String { case ask, keepBoth, replace }
 
+    let destination: URL
+    let paste: Bool
     let sessionID: UUID
     private let name: String
     private let conflict: Conflict
@@ -14,7 +16,7 @@ final class RemoteWorkspaceUpload {
     private let handle: FileHandle
     private var received = 0
 
-    init(session: TerminalSessionInfo, folder: String, name: String?, conflict: String?) throws {
+    init(session: TerminalSessionInfo, folder: String, name: String?, conflict: String?, paste: Bool = false) throws {
         guard let name, Self.validComponent(name),
               let conflict = Conflict(rawValue: conflict ?? "ask") else {
             throw RemoteSessionError.rejected("This upload has an unsupported file name or option.")
@@ -24,6 +26,10 @@ final class RemoteWorkspaceUpload {
             throw RemoteSessionError.rejected("Choose a subfolder inside the terminal’s folder.")
         }
 
+        self.destination = components.reduce(URL(fileURLWithPath: session.directory, isDirectory: true)) {
+            $0.appending(component: $1, directoryHint: .isDirectory)
+        }
+        self.paste = paste
         self.sessionID = session.id
         self.name = name
         self.conflict = conflict
@@ -41,8 +47,8 @@ final class RemoteWorkspaceUpload {
         guard let bytes, !bytes.isEmpty, bytes.count <= 256 * 1024 else {
             throw RemoteSessionError.rejected("This upload chunk is invalid.")
         }
-        guard received <= 16 * 1024 * 1024 - bytes.count else {
-            throw RemoteSessionError.rejected("Choose a file up to 16 MB.")
+        guard received <= RemoteAttachment.fileLimit - bytes.count else {
+            throw RemoteSessionError.rejected("Choose a file up to 64 MB.")
         }
         try handle.write(contentsOf: bytes)
         received += bytes.count

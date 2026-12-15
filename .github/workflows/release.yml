@@ -8,7 +8,34 @@ permissions:
   contents: read
 
 jobs:
+  linux:
+    name: Linux x64 desktop
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: "24"
+      - name: Build and exercise Linux installer
+        working-directory: Windows
+        env:
+          OMUX_UPDATE_PUBLIC_KEY: ${{ vars.OMUX_UPDATE_PUBLIC_KEY }}
+        run: |
+          npm ci --ignore-scripts
+          npm run check
+          node --test test/updates.test.cjs
+          npm run package:linux
+          bash scripts/check-linux.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: linux-package
+          path: Windows/preview/*.run
+          if-no-files-found: error
+
   macos:
+    needs: [windows, linux]
     name: macOS Apple Silicon package
     runs-on: macos-26
     timeout-minutes: 50
@@ -54,12 +81,13 @@ jobs:
       - name: Build and verify the signed app
         env:
           OMUX_UPDATE_PUBLIC_KEY: ${{ vars.OMUX_UPDATE_PUBLIC_KEY }}
+          OMUX_EMBEDDED: "1"
           OMUX_UPDATE_REQUIRE_SIGNED_FEED: "1"
         run: |
           : "${OMUX_UPDATE_PUBLIC_KEY:?Configure the Sparkle EdDSA public key variable}"
-          # The original preview shipped with build number 1.
+          # Advance beyond the local v0.2 preview build 200.
           OMUX_UPDATE_FEED_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/latest/download/appcast.xml" \
-            OMUX_VERSION="${GITHUB_REF_NAME#v}" OMUX_BUILD_NUMBER="$((GITHUB_RUN_NUMBER + 1))" ./scripts/build-app.sh release
+            OMUX_VERSION="${GITHUB_REF_NAME#v}" OMUX_BUILD_NUMBER="$((GITHUB_RUN_NUMBER + 200))" ./scripts/build-app.sh release
           codesign --verify --deep --strict dist/omux.app
           test "$(lipo -archs dist/omux.app/Contents/MacOS/omux)" = arm64
       - name: Remove signing keychain
@@ -106,10 +134,21 @@ jobs:
           ditto -c -k --keepParent dist/omux.app omux-macos-arm64.zip
           cp .build/checkouts/SwiftTerm/LICENSE SwiftTerm-LICENSE.txt
           cp .build/checkouts/Sparkle/LICENSE Sparkle-LICENSE.txt
-      - name: Generate the signed macOS update feed
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: linux-package
+          path: desktop-assets
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.windows.outputs.artifact-id }}
+          path: desktop-assets
+      - name: Generate the signed desktop update feeds
         env:
+          OMUX_UPDATE_PUBLIC_KEY: ${{ vars.OMUX_UPDATE_PUBLIC_KEY }}
           OMUX_UPDATE_PRIVATE_KEY: ${{ secrets.OMUX_UPDATE_PRIVATE_KEY }}
         run: |
+          node Windows/scripts/sign-desktop.cjs desktop-assets "${GITHUB_REF_NAME#v}"
+          mv desktop-assets/desktop-updates.json desktop-assets/*.run .
           previous_tag="$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' HEAD^ 2>/dev/null || true)"
           notes="$RUNNER_TEMP/omux-release-notes.txt"
           {
@@ -133,6 +172,8 @@ jobs:
           path: |
             omux-macos-arm64.zip
             appcast.xml
+            desktop-updates.json
+            omux-linux-x64-*.run
             SwiftTerm-LICENSE.txt
             Sparkle-LICENSE.txt
             LICENSE
@@ -207,6 +248,12 @@ jobs:
 
           If you installed an earlier Windows preview, quit Omux and uninstall it in Windows Settings before installing this build. Uninstall preserves your workspace data.
 
+          ## Linux
+
+          Verify the Linux x64 installer against the checksums and run it with sh as your regular user. Omux installs in your home directory.
+
+          Open Updates at the bottom left on Windows and Linux or the Omux menu on Mac to enable automatic downloads.
+
           ## Android
 
           [Get the Android app on GitHub]($mobile_downloads) and choose the Android APK under **Assets**. Open **Omux** inside the app to pair with your Mac.
@@ -215,8 +262,8 @@ jobs:
 
           <!-- Omnix-App reported \`$mobile_tag\` as the latest release when this draft was created. -->
           EOF
-          sha256sum omux-macos-arm64.zip appcast.xml "$windows_installer" windows-verification.json > SHA256SUMS.txt
-          gh release create "$TAG" omux-macos-arm64.zip appcast.xml "$windows_installer" windows-verification.json \
+          sha256sum omux-macos-arm64.zip appcast.xml desktop-updates.json omux-linux-x64-*.run "$windows_installer" windows-verification.json > SHA256SUMS.txt
+          gh release create "$TAG" omux-macos-arm64.zip appcast.xml desktop-updates.json omux-linux-x64-*.run "$windows_installer" windows-verification.json \
             SHA256SUMS.txt LICENSE SwiftTerm-LICENSE.txt Sparkle-LICENSE.txt \
             --verify-tag --draft --prerelease --title "Omux ${TAG#v} preview" --generate-notes \
             --notes-file release-notes.md

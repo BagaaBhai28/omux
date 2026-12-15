@@ -5,6 +5,11 @@ const { MAX_PANES, isID, isProfile } = require('./workspace.cjs');
 const { createWSLProfiles, wslDistribution } = require('./wsl.cjs');
 
 function resolveShell(profile, env = process.env, exists = fs.existsSync) {
+  if (process.platform === 'linux') {
+    return profile === 'bash' && exists('/bin/bash')
+      ? {name:'Bash',file:'/bin/bash',args:['-i']}
+      : {name:'System shell',file:'/bin/sh',args:['-i']};
+  }
   const systemRoot = env.SystemRoot || 'C:\\Windows';
   if (profile === 'cmd') {
     return { name: 'Command Prompt', file: path.win32.join(systemRoot, 'System32', 'cmd.exe'), args: ['/d'] };
@@ -53,7 +58,7 @@ function terminalSessions(owner, {
       const cwd = distribution ? os.homedir() : folder ?? os.homedir();
       if (!isDirectory(cwd)) throw new Error('The project folder is unavailable. Choose Open Folder to continue.');
       const controller = distribution ? new AbortController() : null;
-      const entry = { cols, rows, controller };
+      const entry = { cols, rows, controller, directory: folder || os.homedir() };
       live.set(id, entry);
       try {
         const selected = distribution ? await wsl.shell(distribution, folder, controller.signal) : shell(profile);
@@ -85,6 +90,8 @@ function terminalSessions(owner, {
         throw error;
       }
     },
+    directory: id => live.get(id)?.directory,
+    running: id => !!live.get(id)?.process,
     hasLive: () => live.size > 0,
     write(id, value) {
       if (typeof value !== 'string' || value.length > 64 * 1024) return;
