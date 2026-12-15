@@ -4,6 +4,8 @@ const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { createRequire } = require('node:module');
+const { runInNewContext } = require('node:vm');
 const { test } = require('node:test');
 const { setImmediate: nextTurn } = require('node:timers/promises');
 const { APP_URL } = require('../src/assets.cjs');
@@ -284,6 +286,65 @@ test('a failed primary replacement leaves first launch clean and retains the las
   assert.deepEqual(fs.readdirSync(dir).sort(), ['workspace.json', 'workspace.json.bak']);
   fs.writeFileSync(file, '{');
   assert.deepEqual(loadWorkspace(file), { workspace: first, recovery: 'backup' });
+});
+
+test('a project removed during confirmation leaves the current workspace and terminals open', async t => {
+  const dir = temporary(t);
+  const [original, vanished, replacement] = ['Original project', 'Unavailable project', 'Replacement project']
+    .map(name => fs.mkdirSync(path.join(dir, name), { recursive: true }));
+  const file = path.join(dir, 'workspace-v1.json');
+  const previous = saveWorkspace(file, freshWorkspace(original));
+  const handlers = new Map();
+  const window = new EventEmitter();
+  const frame = { url: APP_URL };
+  const owner = Object.assign(new EventEmitter(), { mainFrame: frame, isDestroyed: () => false });
+  window.webContents = owner;
+  let selected = vanished;
+  let closeCalls = 0;
+
+  const workspaceModule = require.resolve('../src/desktop-workspace.cjs');
+  const requireWorkspaceDependency = createRequire(workspaceModule);
+  const loaded = { exports: {} };
+  runInNewContext(fs.readFileSync(workspaceModule, 'utf8'), {
+    module: loaded,
+    require(name) {
+      const dependency = requireWorkspaceDependency(name);
+      if (name !== './terminal.cjs') return dependency;
+      return {
+        ...dependency,
+        terminalSessions: () => ({
+          hasLive: () => true,
+          closeAll: () => { closeCalls += 1; }
+        })
+      };
+    }
+  }, { filename: workspaceModule });
+
+  const stop = loaded.exports.attachWorkspace({
+    ipcMain: { handle: (name, handler) => handlers.set(name, handler) },
+    dialog: {
+      showOpenDialog: async () => ({ canceled: false, filePaths: [selected] }),
+      async showMessageBox() {
+        if (selected === vanished) fs.rmdirSync(vanished);
+        return { response: 1 };
+      }
+    },
+    preview: {}, window, userData: dir
+  });
+  t.after(stop);
+  const event = { sender: owner, senderFrame: frame };
+
+  await assert.rejects(handlers.get('workspace:open')(event), /folder is unavailable/);
+  assert.equal(closeCalls, 0);
+  assert.deepEqual(handlers.get('workspace:read')(event), previous);
+  assert.deepEqual(loadWorkspace(file), { workspace: previous, recovery: null });
+
+  selected = replacement;
+  const opened = await handlers.get('workspace:open')(event);
+  assert.equal(closeCalls, 1);
+  assert.equal(opened.folder, replacement);
+  assert.notEqual(opened.active, previous.active);
+  assert.deepEqual(loadWorkspace(file), { workspace: opened, recovery: null });
 });
 
 test('workspace IPC reports recovery, rejects other windows and frames, and preserves a cancelled selection', async t => {

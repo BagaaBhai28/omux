@@ -97,7 +97,8 @@ function attachWorkspace({ ipcMain, dialog, window, userData, preview, phoneHost
         const { canceled, filePaths } = await dialog.showOpenDialog(window, options);
         if (canceled || stopping || owner.isDestroyed()) return null;
         const [folder] = filePaths;
-        if (!folder || !isDirectory(folder)) throw new Error('That folder is unavailable. Choose another folder.');
+        const unavailableFolder = 'That folder is unavailable. Choose another folder.';
+        if (!folder || !isDirectory(folder)) throw new Error(unavailableFolder);
         if (folder === workspace.folder) return null;
         if (terminals.hasLive()) {
           const choice = await dialog.showMessageBox(window, {
@@ -106,6 +107,7 @@ function attachWorkspace({ ipcMain, dialog, window, userData, preview, phoneHost
             buttons: ['Cancel', 'Open Folder'], cancelId: 0, defaultId: 0
           });
           if (choice.response !== 1 || stopping || owner.isDestroyed()) return null;
+          if (!isDirectory(folder)) throw new Error(unavailableFolder);
         }
         const next = saveWorkspace(file, freshWorkspace(folder));
         phone?.reset();
