@@ -39,8 +39,10 @@ import Testing
 
         let invitation = try await fixture.start()
         let pairing = try await runStep("Connect the first client") { try await pair(first, to: invitation, on: fixture.host) }
+        var unexpectedDisconnects = 0
+        first.onDisconnect = { _ in unexpectedDisconnects += 1 }
         let original = try await fixture.listShell(using: first, step: "List the shell on the first connection")
-        #expect(fixture.host.clientCount == 1)
+        try #require(fixture.host.clientCount == 1)
         #expect(original.workspaceID == fixture.workspaceID)
         #expect(URL(fileURLWithPath: original.directory).resolvingSymlinksInPath().path == fixture.directory.resolvingSymlinksInPath().path)
         #expect(original.isRunning)
@@ -57,22 +59,34 @@ import Testing
         let firstMarker = "OMUX_RESULT:\(pid):1"
         try await fixture.send(command, using: first, step: "Send the first command")
         let beforeDisconnect = try await fixture.snapshot(from: first, step: "Read the first command result") { $0 == firstMarker }
-        #expect(beforeDisconnect.filter { $0.hasPrefix("OMUX_RESULT:") } == [firstMarker])
+        try #require(beforeDisconnect.filter { $0.hasPrefix("OMUX_RESULT:") } == [firstMarker])
+        print("Mac reconnect: one paired client listed the shell and read its initial and command snapshots.")
 
         first.disconnect()
-        await #expect(throws: RemoteSessionError.self, "The disconnected client still received a list reply.") {
-            try await first.sessions()
+        try await runStep("Request the terminal list while disconnected") {
+            do {
+                _ = try await first.sessions()
+                throw HarnessFailure(detail: "The disconnected client received a list reply.")
+            } catch RemoteSessionError.disconnected {
+                print("Mac reconnect: list while disconnected returned \(RemoteSessionError.disconnected.localizedDescription)")
+            }
         }
         _ = try await waitFor("Wait for the host to release the disconnected client") {
             fixture.host.clientCount == 0 ? true : nil
         }
-        try #require(fixture.host.enabled && fixture.shell.isRunning, "The host and shell must stay up during disconnect.")
+        try #require(fixture.host.enabled && fixture.host.error == nil && fixture.shell.isRunning,
+                     "The host and shell must stay up without a host error during disconnect.")
+        try #require(unexpectedDisconnects == 0, "A deliberate disconnect triggered the client's error callback.")
+        print("Mac reconnect: the host has zero clients, Mobile Access is enabled, and the shell is running.")
 
-        _ = try await runStep("Reconnect the same phone") { try await first.connect(to: pairing) }
+        _ = try await runStep("Reconnect the same client") { try await first.connect(to: pairing) }
         let restored = try await fixture.listShell(using: first, step: "List the same shell after reconnect")
-        #expect(restored.id == original.id && restored.isRunning)
+        try #require(restored.id == original.id && restored.isRunning)
         let resumed = try await fixture.snapshot(from: first, step: "Read retained output after reconnect") { $0 == firstMarker }
-        #expect(resumed.contains(ready))
+        try #require(resumed.contains(ready))
+        try #require(fixture.host.clientCount == 1 && fixture.host.error == nil && unexpectedDisconnects == 0,
+                     "Reconnecting the same client should restore one healthy connection.")
+        print("Mac reconnect: the same client listed the original shell and read its retained output.")
 
         try await fixture.send(command, using: first, step: "Send a command after reconnect")
         let countCheck = #"printf '\nOMUX_COUNT_CHECK:%s:%s\n' "$$" "$omux_count""#
@@ -87,10 +101,40 @@ import Testing
         try await fixture.send("exit", using: first, step: "End the disposable shell")
         _ = try await waitFor("Wait for the disposable shell to exit") { fixture.shell.isRunning ? nil : true }
     }
+
+    @Test func pairedPromptPublishesAttentionAndRecordsOneReply() async throws {
+        let fixture = try MacTerminalConnectionFixture()
+        let client = RemoteTerminalClient()
+        defer {
+            client.disconnect()
+            fixture.close()
+        }
+
+        let invitation = try await fixture.start()
+        _ = try await pair(client, to: invitation, on: fixture.host)
+        let prompt = try await fixture.startPrompt(using: client)
+        let request = UUID()
+        let reply = Data("fixture reply\r".utf8)
+        #expect(!(try await client.acceptedReply(to: prompt.terminalID, attention: prompt.attentionID, replyID: request)))
+
+        try await client.reply(reply, to: prompt.terminalID, attention: prompt.attentionID, replyID: request)
+        #expect(try await client.acceptedReply(to: prompt.terminalID, attention: prompt.attentionID, replyID: request))
+        try await client.reply(reply, to: prompt.terminalID, attention: prompt.attentionID, replyID: request)
+
+        let replies = try await fixture.finishPrompt(using: client)
+        #expect(replies == ["fixture reply"], "Retrying the same receipt must not write another reply.")
+        let terminal = try await fixture.listShell(using: client, step: "Check that the answered prompt is no longer advertised")
+        #expect(terminal.attentionID == nil)
+    }
 }
 
 @MainActor
-private struct MacTerminalConnectionFixture {
+struct MacTerminalConnectionFixture {
+    struct Prompt {
+        let terminalID: UUID
+        let attentionID: UUID
+    }
+
     let directory: URL
     let workspaceID = UUID()
     let host: RemoteSessionHost
@@ -102,6 +146,7 @@ private struct MacTerminalConnectionFixture {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         let hub = SessionHub()
         host = RemoteSessionHost(hub: hub)
+        host.approveMobileWrite = { _ in true } // Simulate confirmation for the disposable shell.
         // An interactive POSIX shell with a clean startup and no echoed input.
         let script = #"""
             export ENV=/dev/null PS1='omux-test> ' PS2='' omux_count=0
@@ -134,6 +179,26 @@ private struct MacTerminalConnectionFixture {
 
     func send(_ command: String, using client: RemoteTerminalClient, step: String) async throws {
         try await runStep(step) { try await client.send(Data((command + "\r").utf8), to: shell.id) }
+    }
+
+    func startPrompt(using client: RemoteTerminalClient) async throws -> Prompt {
+        let command = #": > omux-prompt-replies; printf '\nOMUX_PROMPT_READY\n'; while IFS= read -r reply; do [ "$reply" = OMUX_PROMPT_END ] && break; printf '%s\n' "$reply" >> omux-prompt-replies; done; printf '\nOMUX_PROMPT_FINISHED\n'"#
+        try await send(command, using: client, step: "Start the disposable prompt reader")
+        _ = try await snapshot(from: client, step: "Wait for the shell to read replies") { $0 == "OMUX_PROMPT_READY" }
+        shell.reportActivity(.blocked, newEvent: true)
+        return try await waitFor("Wait for the host to publish the prompt") {
+            let terminal = try await listShell(using: client, step: "List the waiting shell")
+            guard terminal.activity == .blocked, let attention = terminal.attentionID else { return nil }
+            return Prompt(terminalID: terminal.id, attentionID: attention)
+        }
+    }
+
+    func finishPrompt(using client: RemoteTerminalClient) async throws -> [String] {
+        // Queue a boundary after the replies so the transcript includes all preceding input.
+        try await send("OMUX_PROMPT_END", using: client, step: "End the disposable prompt reader")
+        _ = try await snapshot(from: client, step: "Wait for the reply transcript") { $0 == "OMUX_PROMPT_FINISHED" }
+        let transcript = try String(contentsOf: directory.appending(path: "omux-prompt-replies"), encoding: .utf8)
+        return transcript.split(separator: "\n", omittingEmptySubsequences: false).dropLast().map(String.init)
     }
 
     func snapshot(from client: RemoteTerminalClient, step: String, matching lineMatches: (String) -> Bool) async throws -> [String] {

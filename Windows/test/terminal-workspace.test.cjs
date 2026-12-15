@@ -219,7 +219,7 @@ test('a WSL terminal starts ConPTY at the latest pane size and keeps the fallbac
   await shutdown;
 });
 
-test('restores layout after saving and drops runtime metadata and malformed files', t => {
+test('recovers the previous project and layout from a truncated primary file', t => {
   const dir = temporary(t);
   const file = path.join(dir, 'workspace.json');
   const workspace = freshWorkspace(dir);
@@ -229,21 +229,70 @@ test('restores layout after saving and drops runtime metadata and malformed file
   tab.tree = { axis: 'rows', ratio: 0.6, first, second };
   tab.active = second.id;
   const clean = validateWorkspace(workspace, dir);
-  saveWorkspace(file, clean);
-  assert.deepEqual(loadWorkspace(file), clean);
+  saveWorkspace(file, workspace);
+  assert.deepEqual(loadWorkspace(file), { workspace: clean, recovery: null });
   assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /private terminal output|pid/);
-  clean.tabs[0].tree.ratio = 0.55;
-  saveWorkspace(file, clean);
-  assert.equal(loadWorkspace(file).tabs[0].tree.ratio, 0.55);
-  assert.deepEqual(fs.readdirSync(dir), ['workspace.json']);
+  const anotherTab = freshWorkspace(dir).tabs[0];
+  workspace.tabs.unshift(anotherTab);
+  const previous = saveWorkspace(file, workspace);
+  const next = saveWorkspace(file, freshWorkspace(path.join(dir, 'Next project')));
+  assert.deepEqual(loadWorkspace(file), { workspace: next, recovery: null });
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['workspace.json', 'workspace.json.bak']);
+  assert.doesNotMatch(fs.readFileSync(`${file}.bak`, 'utf8'), /private terminal output|pid/);
   fs.writeFileSync(file, '{ malformed');
-  const recovered = loadWorkspace(file);
-  assert.equal(recovered.folder, null);
-  assert.equal(recovered.tabs[0].tree.profile, 'powershell');
+  assert.deepEqual(loadWorkspace(file), { workspace: previous, recovery: 'backup' });
+  saveWorkspace(file, previous);
+  assert.deepEqual(loadWorkspace(file), { workspace: previous, recovery: null });
+  assert.deepEqual(JSON.parse(fs.readFileSync(`${file}.bak`, 'utf8')), previous);
 });
 
-test('workspace IPC rejects other windows and frames and preserves state when the picker is cancelled', async t => {
+test('rejects invalid or oversized backups and distinguishes a damaged layout from first launch', t => {
+  const file = path.join(temporary(t), 'workspace.json');
+  const first = loadWorkspace(file);
+  assert.equal(first.recovery, null);
+  assert.equal(first.workspace.folder, null);
+  fs.writeFileSync(file, '{');
+  const json = JSON.stringify(freshWorkspace(path.dirname(file)));
+  for (const contents of ['{"version":1,"tabs":[]}', json.padEnd(64 * 1024 + 1)]) {
+    fs.writeFileSync(`${file}.bak`, contents);
+    const damaged = loadWorkspace(file);
+    assert.equal(damaged.recovery, 'fresh');
+    assert.equal(damaged.workspace.folder, null);
+    assert.equal(damaged.workspace.tabs[0].tree.profile, 'powershell');
+  }
+});
+
+test('a failed primary replacement leaves first launch clean and retains the last good layout', t => {
   const dir = temporary(t);
+  const file = path.join(dir, 'workspace.json');
+  const first = freshWorkspace(dir);
+  const next = freshWorkspace(path.join(dir, 'Next project'));
+  const renameSync = fs.renameSync;
+  let blockPrimary = true;
+  t.mock.method(fs, 'renameSync', (source, destination) => {
+    if (blockPrimary && destination === file) throw new Error('Replacement failed.');
+    return renameSync(source, destination);
+  });
+  assert.throws(() => saveWorkspace(file, first), /Replacement failed/);
+  assert.equal(loadWorkspace(file).recovery, null);
+  assert.deepEqual(fs.readdirSync(dir), []);
+  blockPrimary = false;
+  saveWorkspace(file, first);
+  blockPrimary = true;
+  assert.throws(() => saveWorkspace(file, next), /Replacement failed/);
+  assert.deepEqual(loadWorkspace(file), { workspace: first, recovery: null });
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['workspace.json', 'workspace.json.bak']);
+  fs.writeFileSync(file, '{');
+  assert.deepEqual(loadWorkspace(file), { workspace: first, recovery: 'backup' });
+});
+
+test('workspace IPC reports recovery, rejects other windows and frames, and preserves a cancelled selection', async t => {
+  const dir = temporary(t);
+  const file = path.join(dir, 'workspace-v1.json');
+  const previous = freshWorkspace(path.join(dir, 'Previous project'));
+  saveWorkspace(file, previous);
+  saveWorkspace(file, freshWorkspace());
+  fs.writeFileSync(file, '{');
   const handlers = new Map();
   const window = new EventEmitter();
   const frame = { url: APP_URL };
@@ -267,11 +316,13 @@ test('workspace IPC rejects other windows and frames and preserves state when th
   openPreview(event, 'http://localhost:3000');
   assert.equal(previewAddress, 'http://localhost:3000');
   const original = read(event);
+  assert.deepEqual(original, { ...previous, recovery: 'backup' });
   assert.equal(await handlers.get('workspace:open')(event), null);
   assert.deepEqual(read(event), original);
   pickerResult = { canceled: false, filePaths: [dir] };
   assert.equal((await handlers.get('workspace:open')(event)).folder, dir);
-  assert.equal(loadWorkspace(path.join(dir, 'workspace-v1.json')).folder, dir);
+  assert.deepEqual(loadWorkspace(file), { workspace: read(event), recovery: null });
+  assert.equal(read(event).recovery, undefined);
   await stop();
   assert.throws(() => handlers.get('terminal:start')(event, {}), /workspace is closing/);
   assert.equal(await handlers.get('workspace:open')(event), null);
@@ -279,80 +330,56 @@ test('workspace IPC rejects other windows and frames and preserves state when th
   assert.equal(handlers.size, 0);
 });
 
-test('terminal close confirmation counts live sessions once and leaves cancelled or unrelated shells running', async t => {
-  const dir = temporary(t);
+test('workspace names and order survive a layout save', t => {
+  const folder = temporary(t);
+  const file = path.join(folder, 'workspace.json');
+  const layout = freshWorkspace(folder);
+  layout.tabs[0].name = '  Build\n  ';
+  layout.tabs.unshift({ ...freshWorkspace(folder).tabs[0], name: 'Design' });
+  saveWorkspace(file, layout);
+  assert.deepEqual(loadWorkspace(file).workspace.tabs.map(tab => tab.name), ['Design', 'Build']);
+});
+
+test('only explicit workspace pins survive layout validation', () => {
+  const layout = freshWorkspace();
+  layout.tabs[0].pinned = true;
+  layout.tabs.push({...freshWorkspace().tabs[0], pinned: 'false'});
+  const restored = validateWorkspace(JSON.parse(JSON.stringify(layout)), null);
+  assert.equal(restored.tabs[0].pinned, true);
+  assert.equal(restored.tabs[1].pinned, undefined);
+});
+
+test('terminal close counts only distinct running persistent sessions', async t => {
+  const userData = temporary(t);
   const handlers = new Map();
   const window = new EventEmitter();
   const frame = { url: APP_URL };
-  const owner = Object.assign(new EventEmitter(), { mainFrame: frame, isDestroyed: () => false, send() {} });
+  const owner = Object.assign(new EventEmitter(), { mainFrame: frame, isDestroyed: () => false });
   window.webContents = owner;
-  const processes = [];
-  const terminals = terminalSessions(owner, {
-    spawn() {
-      const process = {
-        kills: 0,
-        onData() {},
-        onExit(callback) { this.exit = callback; },
-        kill() { this.kills++; this.exit({ exitCode: 0 }); }
-      };
-      processes.push(process);
-      return process;
-    }
-  });
-  const prompts = [];
-  let answer;
+  const first = randomUUID();
+  const second = randomUUID();
+  const exited = randomUUID();
+  const running = new Set([first, second]);
+  const client = require('../src/session-client.cjs');
+  t.mock.method(client, 'persistentSessions', () => ({
+    hasLive: () => running.size > 0,
+    running: id => running.has(id),
+    close: id => running.delete(id),
+    shutdown: () => running.clear()
+  }));
   const stop = attachWorkspace({
-    ipcMain: { handle: (name, handler) => handlers.set(name, handler), removeHandler: name => handlers.delete(name) },
-    dialog: {
-      showMessageBox(parent, options) {
-        assert.equal(parent, window);
-        prompts.push(options);
-        return new Promise(resolve => { answer = response => resolve({ response }); });
-      }
-    },
-    window, userData: dir, terminals
+    ipcMain: { handle: (name, handler) => handlers.set(name, handler) },
+    window, userData, sessionRuntime: {}
   });
+  t.after(stop);
+
   const event = { sender: owner, senderFrame: frame };
-  const start = handlers.get('terminal:start');
-  const confirm = handlers.get('terminal:confirm-close');
-  const close = handlers.get('terminal:close');
-  const ids = Array.from({ length: 4 }, () => randomUUID());
-  const [first, second, other, exited] = ids;
-  for (const id of ids) await start(event, { id, profile: 'cmd', cols: 80, rows: 24 });
-  processes[3].exit({ exitCode: 0 });
-
-  assert.throws(() => confirm({ sender: {}, senderFrame: frame }, [first]), /cannot access/);
-  await assert.rejects(confirm(event, ['invalid']), /Invalid terminal close request/);
-  assert.equal(await confirm(event, [exited]), true);
-  assert.equal(prompts.length, 0);
-
-  const cancel = confirm(event, [first]);
-  assert.equal(await confirm(event, [first]), false);
-  assert.equal(prompts.length, 1);
-  assert.deepEqual(prompts[0].buttons, ['Cancel', 'Close']);
-  assert.equal(prompts[0].defaultId, 0);
-  assert.equal(prompts[0].cancelId, 0);
-  answer(0);
-  assert.equal(await cancel, false);
-  assert.ok(terminals.isLive(first));
-  assert.ok(terminals.isLive(second));
-  assert.deepEqual(processes.map(process => process.kills), [0, 0, 0, 0]);
-
-  const approve = confirm(event, [first, second, first, exited]);
-  assert.equal(prompts.length, 2);
-  assert.equal(prompts[1].message, 'Close 2 running terminals?');
-  processes[1].exit({ exitCode: 0 });
-  answer(1);
-  assert.equal(await approve, true);
-  close(event, first);
-  close(event, second);
-  close(event, first);
-  assert.deepEqual(processes.map(process => process.kills), [1, 0, 0, 0]);
-  assert.ok(terminals.isLive(other));
-
-  const pending = confirm(event, [other]);
-  await stop();
-  answer(1);
-  assert.equal(await pending, false);
-  assert.equal(processes[2].kills, 1);
+  const count = handlers.get('terminal:running-count');
+  assert.throws(() => count({ sender: {}, senderFrame: frame }, [first]), /cannot access/);
+  assert.throws(() => count(event, ['invalid']), /Invalid terminal close request/);
+  assert.equal(count(event, [first, exited, first, second]), 2);
+  assert.equal(count(event, [exited]), 0);
+  assert.deepEqual([...running], [first, second]);
+  handlers.get('terminal:close')(event, first);
+  assert.equal(count(event, [first, second]), 1);
 });

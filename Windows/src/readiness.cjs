@@ -18,11 +18,11 @@ const READINESS_SCRIPT = `(() => {
   };
 })()`;
 
-function assertDesktopReady(result, electronVersion) {
+function assertDesktopReady(result, electronVersion, platform = 'win32') {
   const expected = {
     url: APP_URL, title: 'Omux', heading: 'Omux',
     status: 'Desktop preview ready.', runtime: `Electron ${electronVersion}`,
-    platform: 'win32', electronVersion, logoLoaded: true, stylesLoaded: true, nodeExposed: false
+    platform, electronVersion, logoLoaded: true, stylesLoaded: true, nodeExposed: false
   };
   for (const [key, value] of Object.entries(expected)) {
     if (result?.[key] !== value) throw new Error(`Desktop readiness check failed: ${key}.`);

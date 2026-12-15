@@ -132,6 +132,19 @@ import Testing
     account.saveCurrentSession()
     #expect(saved.refreshToken == "rotated")
     #expect(!account.needsSessionSave)
+    var reopenedAccess = access
+    var restoredToken: String?
+    reopenedAccess.read = { _, interactive in
+        guard interactive else { return nil }
+        restoredToken = saved.refreshToken
+        return saved
+    }
+    let reopened = BrowserAccount(defaults: defaults, sessionAccess: reopenedAccess)
+    await reopened.restore()
+    #expect(reopened.needsKeychainAccess)
+    await reopened.restore(allowInteraction: true)
+    #expect(reopened.phase == .signedIn)
+    #expect(restoredToken == "rotated")
 }
 
 @Test func refreshDistinguishesRevocationFromATemporaryHTTPFailure() async throws {
