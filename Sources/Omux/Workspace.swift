@@ -253,8 +253,53 @@ final class Workspace: Identifiable {
     @ObservationIgnored var paneFrames: [UUID: CGRect] = [:]
     @ObservationIgnored var paneAnchors: [UUID: PaneResize.Anchor] = [:]
     private(set) var gitBranch: String?
-    var defaultTitle: String { folder.lastPathComponent.isEmpty ? "/" : folder.lastPathComponent }
-    var title: String { name.isEmpty ? defaultTitle : name }
+    @ObservationIgnored weak var owner: AppModel?
+    var creationOrder = 0
+    @ObservationIgnored private var cachedDirectory: URL?
+    @ObservationIgnored private var cachedRepository: String?
+    @ObservationIgnored private var cachedBranch: String?
+
+    var sidebarFolder: URL {
+        if connection == nil, case .terminal(let terminal) = focusedPane.active.content {
+            return terminal.directory
+        }
+        return folder
+    }
+
+    private func updateRepository() {
+        let directory = sidebarFolder
+        guard cachedDirectory != directory else { return }
+        cachedDirectory = directory
+        cachedRepository = GitWorktree.repositoryName(in: directory)
+        cachedBranch = GitWorktree.branch(in: directory)
+    }
+
+    var sidebarBranch: String? {
+        updateRepository()
+        return cachedBranch
+    }
+
+    var defaultTitle: String {
+        updateRepository()
+        return cachedRepository ?? (sidebarFolder.lastPathComponent.isEmpty ? "/" : sidebarFolder.lastPathComponent)
+    }
+
+    var title: String {
+        guard name.isEmpty, let owner else { return name.isEmpty ? defaultTitle : name }
+        let base = defaultTitle
+        var reserved = Set(owner.workspaces.filter { !$0.name.isEmpty }.map { $0.name.lowercased() })
+        for item in owner.workspaces.filter({ $0.name.isEmpty }).sorted(by: { $0.creationOrder < $1.creationOrder }) {
+            let root = item.defaultTitle
+            var candidate = root
+            var index = 0
+            while !reserved.insert(candidate.lowercased()).inserted {
+                index += 1
+                candidate = "\(root) \(index)"
+            }
+            if item === self { return candidate }
+        }
+        return base
+    }
     var focusedPane: Pane { tree.panes.first { $0.id == focusedPaneID } ?? tree.panes[0] }
 
     var runningTerminalCloseWarning: String? {
@@ -302,6 +347,7 @@ final class Workspace: Identifiable {
     }
 
     func refresh() {
+        cachedDirectory = nil
         let branch = GitWorktree.branch(in: folder)
         if branch != gitBranch {
             pullRequest = nil

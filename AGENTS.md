@@ -2,9 +2,13 @@
 
 Prefix shell commands with `rtk` in this checkout.
 
-## Mobile downloads in releases
+## Working from this checkout
 
-Use the [latest published Omnix-App release](https://github.com/bibek200620/Omnix-App/releases/latest) as the source for public mobile downloads from Omux. Fetch the current Omnix-App release when preparing each Omux release and link to the rolling `releases/latest` page. Keep Omux GitHub release assets and checksums scoped to Omux desktop packages and their supporting files. Use the standalone companions in this repository for local builds and CI.
+Use the checkout the user opens. When the task needs isolation to protect existing edits, create or select a worktree yourself and run the task there. The user can keep working from this checkout and does not need to open the other worktree to start a task.
+
+## Android app link in releases
+
+For each Omux release, include a **Get the Android app on GitHub** link in the release notes, instructions, and handoff. Point it to the [latest Omnix-App release page](https://github.com/bibek200620/Omnix-App/releases/latest), where users can download the APK. Verify that the release page opens and lists an APK. Omit direct APK download links from Omux release materials. Keep Omux GitHub release assets and checksums scoped to desktop packages and their supporting files. Use the standalone companions in this repository for local builds and CI.
 
 ## GitHub Desktop handoff
 

@@ -27,7 +27,7 @@ import java.util.Set;
 import javax.net.ssl.HttpsURLConnection;
 
 final class AppUpdates {
-    private static final String REPOSITORY = "bibek200620/omux";
+    private static final String REPOSITORY = "Omnix-hq/omux";
     private static final String ASSET = "omux-android.apk";
     private static final long MAX_APK_BYTES = 100L * 1024 * 1024;
     private static final Set<String> DOWNLOAD_HOSTS = new HashSet<>(Arrays.asList(

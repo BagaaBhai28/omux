@@ -1,8 +1,8 @@
 blank_issues_enabled: true
 contact_links:
   - name: Ask a usage or contribution question
-    url: https://github.com/bibek200620/omux/discussions/categories/q-a
+    url: https://github.com/Omnix-hq/omux/discussions/categories/q-a
     about: Use Discussions for setup help, usage questions, and contribution guidance.
   - name: Report a security vulnerability privately
-    url: https://github.com/bibek200620/omux/security/advisories/new
+    url: https://github.com/Omnix-hq/omux/security/advisories/new
     about: Use this form for security issues involving Omux or its companion apps.

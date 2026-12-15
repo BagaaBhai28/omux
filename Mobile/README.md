@@ -15,7 +15,9 @@ If Xcode requires a different bundle identifier for your team, check the project
 
 ## Simulator build
 
-Run from the repository root with Xcode's iOS Simulator SDK installed.
+The **iPhone simulator build** job in [Build and test](../.github/workflows/build.yml) uses the default Xcode 26 toolchain on GitHub's `macos-26-intel` runner. The job logs the exact Xcode and iOS Simulator SDK versions for each run.
+
+Run the same command from the repository root with Xcode 26 or later and the iOS Simulator SDK installed. It builds the shared scheme without signing credentials or a booted simulator.
 
 ```sh
 xcodebuild -project Mobile/OmuxMobile.xcodeproj -scheme OmuxMobile \

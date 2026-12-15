@@ -12,3 +12,11 @@ Register the Android application ID in Firebase. Use `in.co.omnix.workspace.debu
 | `omux.firebase.api_key` | Android client API key |
 
 Android users verify their Omnix account in Control, then opt in under **Agent inbox → Turn on push alerts**. Alerts work for Macs published to the same account. Tapping an alert reuses Omux's existing connection and checks that the event still belongs to the terminal before it opens the session. If the Mac is offline, the phone displays the device picker.
+
+## Offline tests
+
+From the repository root, run the handler tests with Deno 2. They use synthetic account, database, and provider responses and require no credentials.
+
+```sh
+deno test --cached-only --no-prompt supabase/functions/omux-push/handler_test.ts
+```

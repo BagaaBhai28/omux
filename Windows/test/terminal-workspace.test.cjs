@@ -1,0 +1,350 @@
+const assert = require('node:assert/strict');
+const { randomUUID } = require('node:crypto');
+const { EventEmitter } = require('node:events');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { test } = require('node:test');
+const { setImmediate: nextTurn } = require('node:timers/promises');
+const { APP_URL } = require('../src/assets.cjs');
+const { attachWorkspace } = require('../src/desktop-workspace.cjs');
+const { resolveShell, terminalSessions } = require('../src/terminal.cjs');
+const { createWSLProfiles } = require('../src/wsl.cjs');
+const { freshWorkspace, validateWorkspace, loadWorkspace, saveWorkspace } = require('../src/workspace.cjs');
+
+function temporary(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'Omux test é '));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+test('shell profiles use system paths and prefer PowerShell 7', () => {
+  const env = { SystemRoot: 'C:\\Windows', ProgramFiles: 'C:\\Program Files' };
+  assert.deepEqual(resolveShell('powershell', env, () => true), {
+    name: 'PowerShell 7', file: 'C:\\Program Files\\PowerShell\\7\\pwsh.exe', args: ['-NoLogo']
+  });
+  assert.match(resolveShell('powershell', env, () => false).file, /WindowsPowerShell\\v1\.0\\powershell\.exe$/);
+  assert.equal(resolveShell('cmd', env).file, 'C:\\Windows\\System32\\cmd.exe');
+});
+
+test('terminal sessions isolate output and input, coalesce resize, and close independently', async t => {
+  const folder = temporary(t);
+  const events = [];
+  const processes = [];
+  const owner = { isDestroyed: () => false, send: (...args) => events.push(args) };
+  const session = terminalSessions(owner, {
+    spawn: (file, args, options) => {
+      const calls = [];
+      const terminal = {
+        file, args, options, calls,
+        onData: listener => { terminal.data = listener; },
+        onExit: listener => { terminal.exit = listener; },
+        write: input => calls.push(['write', input]),
+        resize: (cols, rows) => calls.push(['resize', cols, rows]),
+        kill: () => calls.push(['kill'])
+      };
+      processes.push(terminal);
+      return terminal;
+    }
+  });
+  const firstID = randomUUID();
+  const secondID = randomUUID();
+  await session.start({ id: firstID, profile: 'powershell', cols: 80, rows: 24 }, folder);
+  await session.start({ id: secondID, profile: 'cmd', cols: 80, rows: 24 }, folder);
+  const [first, second] = processes;
+  assert.equal(first.options.cwd, folder);
+  assert.equal(first.options.useConpty, true);
+  assert.equal(first.options.useConptyDll, true);
+  first.data('initial prompt');
+  second.data('another prompt');
+  session.write(secondID, 'echo test\r');
+  session.resize(firstID, 100, 32);
+  session.resize(firstID, 100, 32);
+  session.resize(firstID, 0, 0);
+  session.close(firstID);
+  session.close(firstID);
+  first.data('late output');
+  session.write(firstID, 'ignored');
+  second.exit({ exitCode: 7 });
+  second.exit({ exitCode: 7 });
+  first.exit({ exitCode: 1 });
+  await session.closeAll();
+  assert.deepEqual(first.calls, [['resize', 100, 32], ['kill']]);
+  assert.deepEqual(second.calls, [['write', 'echo test\r']]);
+  assert.deepEqual(events, [
+    ['terminal:output', firstID, 'initial prompt'], ['terminal:output', secondID, 'another prompt'],
+    ['terminal:exit', secondID, 7]
+  ]);
+  assert.equal(session.hasLive(), false);
+});
+
+test('workspace shutdown waits for all exits, including panes already closing', async t => {
+  const ptys = [];
+  const workspace = terminalSessions({
+    isDestroyed: () => true,
+    send: () => assert.fail('Shutdown must not send terminal events to a destroyed window.')
+  }, {
+    spawn() {
+      const pty = { kills: 0, kill() { this.kills++; }, onExit(fn) { this.exit = fn; }, onData() {} };
+      ptys.push(pty);
+      return pty;
+    }
+  });
+  const folder = temporary(t);
+  const firstID = randomUUID();
+  await workspace.start({ id: firstID, profile: 'powershell', cols: 80, rows: 24 }, folder);
+  await workspace.start({ id: randomUUID(), profile: 'cmd', cols: 80, rows: 24 }, folder);
+  workspace.close(firstID);
+  let finished = false;
+  const shutdown = workspace.closeAll().then(() => { finished = true; });
+  const repeated = workspace.closeAll();
+
+  assert.deepEqual(ptys.map(pty => pty.kills), [1, 1]);
+  await nextTurn();
+  assert.equal(finished, false);
+  ptys[1].exit({ exitCode: 1 });
+  await nextTurn();
+  assert.equal(finished, false);
+  ptys[0].exit({ exitCode: 1 });
+  await Promise.all([shutdown, repeated]);
+  assert.equal(finished, true);
+});
+
+test('rejects a missing project and an unknown terminal profile before spawning', async t => {
+  const root = temporary(t);
+  const session = terminalSessions({}, { spawn: () => assert.fail('Unexpected shell launch') });
+  const request = { id: randomUUID(), profile: 'powershell', cols: 80, rows: 24 };
+  await assert.rejects(session.start(request, path.join(root, 'missing')), /project folder is unavailable/);
+  await assert.rejects(session.start({ ...request, profile: 'foreign.exe' }, root), /Invalid terminal session/);
+});
+
+test('WSL discovers Unicode distribution names and passes the distro and project as separate arguments', async () => {
+  const calls = [];
+  const folder = 'D:\\Project files\\préview';
+  const distro = 'Custom Linux é';
+  const wsl = createWSLProfiles({
+    env: { SystemRoot: 'D:\\Windows' },
+    async run(file, args, options) {
+      calls.push({ file, args, options });
+      return { stdout: args[0] === '--list'
+        ? Buffer.from(`\uFEFFUbuntu\r\n${distro}\r\nUbuntu\r\n`, 'utf16le')
+        : Buffer.from('/mnt/d/Project files/préview\n') };
+    }
+  });
+  const profiles = wsl.profiles();
+  assert.equal(wsl.profiles(), profiles);
+  assert.deepEqual(await profiles, ['Ubuntu', distro]);
+  const shell = await wsl.shell(distro, folder, new AbortController().signal);
+  assert.equal(calls[0].file, 'D:\\Windows\\System32\\wsl.exe');
+  assert.deepEqual(calls[0].args, ['--list', '--quiet']);
+  assert.equal(calls[0].options.timeout, 5_000);
+  assert.deepEqual(calls[2].args.slice(0, 7), ['--distribution', distro, '--cd', '~', '--exec', '/bin/sh', '-c']);
+  assert.equal(calls[2].args.at(-1), folder);
+  assert.deepEqual(shell.args, ['--distribution', distro, '--cd', '/mnt/d/Project files/préview']);
+  assert.equal(shell.notice, '');
+});
+
+test('WSL handles missing installations and falls back to Linux home if the project cannot be opened', async () => {
+  const signal = new AbortController().signal;
+  const missing = createWSLProfiles({ async run() { throw new Error('ENOENT'); } });
+  assert.deepEqual(await missing.profiles(), []);
+  await assert.rejects(missing.shell('Ubuntu', null, signal), /distribution is unavailable/);
+  const empty = createWSLProfiles({ async run() { return { stdout: Buffer.alloc(0) }; } });
+  assert.deepEqual(await empty.profiles(), []);
+
+  const wsl = createWSLProfiles({ async run(_file, args) {
+    if (args[0] === '--list') return { stdout: Buffer.from('Ubuntu\n') };
+    throw new Error('wslpath failed');
+  } });
+  const home = await wsl.shell('Ubuntu', null, signal);
+  assert.deepEqual(home.args, ['--distribution', 'Ubuntu', '--cd', '~']);
+  assert.equal(home.notice, '');
+  const fallback = await wsl.shell('Ubuntu', 'C:\\unavailable', signal);
+  assert.deepEqual(fallback.args, home.args);
+  assert.match(fallback.notice, /Linux home folder/);
+});
+
+test('a pending WSL launch leaves local shells available and cannot spawn after closing its pane', async t => {
+  const { promise, resolve } = Promise.withResolvers();
+  const spawned = [];
+  let signal;
+  let onExit;
+  const folder = temporary(t);
+  const terminal = terminalSessions({}, {
+    wsl: { shell(_name, _folder, value) { signal = value; return promise; } },
+    spawn(file, args, options) {
+      spawned.push({ file, args, options });
+      return { onExit(callback) { onExit = callback; }, onData() {}, kill() {} };
+    }
+  });
+  const id = randomUUID();
+  const launch = terminal.start({ id, profile: 'wsl:Ubuntu', cols: 80, rows: 24 }, folder);
+  await terminal.start({ id: randomUUID(), profile: 'cmd', cols: 80, rows: 24 }, folder);
+  assert.match(spawned[0].file, /cmd\.exe$/i);
+  terminal.close(id);
+  assert.equal(signal.aborted, true);
+  resolve({ file: 'wsl.exe', args: [] });
+  assert.equal(await launch, null);
+  assert.equal(spawned.length, 1);
+  const shutdown = terminal.closeAll();
+  onExit({ exitCode: 1 });
+  await shutdown;
+});
+
+test('a WSL terminal starts ConPTY at the latest pane size and keeps the fallback notice', async () => {
+  const { promise, resolve } = Promise.withResolvers();
+  const calls = [];
+  let onExit;
+  const session = terminalSessions({}, {
+    wsl: { shell: () => promise },
+    spawn(file, args, options) {
+      calls.push({ file, args, options });
+      return { onExit(callback) { onExit = callback; }, onData() {}, kill() {} };
+    }
+  });
+  const id = randomUUID();
+  const start = session.start({ id, profile: 'wsl:Ubuntu', cols: 80, rows: 24 }, 'C:\\Project');
+  session.resize(id, 100, 30);
+  const args = ['--distribution', 'Ubuntu', '--cd', '~'];
+  resolve({ name: 'WSL — Ubuntu', file: 'wsl.exe', args, notice: 'Started in the Linux home folder.' });
+  assert.deepEqual(await start, { name: 'WSL — Ubuntu', notice: 'Started in the Linux home folder.' });
+  const { file, args: passed, options } = calls[0];
+  assert.equal(file, 'wsl.exe');
+  assert.deepEqual(passed, args);
+  assert.equal(options.cwd, os.homedir());
+  assert.equal(options.useConpty, true);
+  assert.deepEqual([options.cols, options.rows], [100, 30]);
+  const shutdown = session.closeAll();
+  onExit({ exitCode: 1 });
+  await shutdown;
+});
+
+test('recovers the previous project and layout from a truncated primary file', t => {
+  const dir = temporary(t);
+  const file = path.join(dir, 'workspace.json');
+  const workspace = freshWorkspace(dir);
+  const tab = workspace.tabs[0];
+  const first = { ...tab.tree, output: 'private terminal output', pid: 123 };
+  const second = { id: randomUUID(), profile: 'wsl:Custom Linux é' };
+  tab.tree = { axis: 'rows', ratio: 0.6, first, second };
+  tab.active = second.id;
+  const clean = validateWorkspace(workspace, dir);
+  saveWorkspace(file, workspace);
+  assert.deepEqual(loadWorkspace(file), { workspace: clean, recovery: null });
+  assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /private terminal output|pid/);
+  const anotherTab = freshWorkspace(dir).tabs[0];
+  workspace.tabs.unshift(anotherTab);
+  const previous = saveWorkspace(file, workspace);
+  const next = saveWorkspace(file, freshWorkspace(path.join(dir, 'Next project')));
+  assert.deepEqual(loadWorkspace(file), { workspace: next, recovery: null });
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['workspace.json', 'workspace.json.bak']);
+  assert.doesNotMatch(fs.readFileSync(`${file}.bak`, 'utf8'), /private terminal output|pid/);
+  fs.writeFileSync(file, '{ malformed');
+  assert.deepEqual(loadWorkspace(file), { workspace: previous, recovery: 'backup' });
+  saveWorkspace(file, previous);
+  assert.deepEqual(loadWorkspace(file), { workspace: previous, recovery: null });
+  assert.deepEqual(JSON.parse(fs.readFileSync(`${file}.bak`, 'utf8')), previous);
+});
+
+test('rejects invalid or oversized backups and distinguishes a damaged layout from first launch', t => {
+  const file = path.join(temporary(t), 'workspace.json');
+  const first = loadWorkspace(file);
+  assert.equal(first.recovery, null);
+  assert.equal(first.workspace.folder, null);
+  fs.writeFileSync(file, '{');
+  const json = JSON.stringify(freshWorkspace(path.dirname(file)));
+  for (const contents of ['{"version":1,"tabs":[]}', json.padEnd(64 * 1024 + 1)]) {
+    fs.writeFileSync(`${file}.bak`, contents);
+    const damaged = loadWorkspace(file);
+    assert.equal(damaged.recovery, 'fresh');
+    assert.equal(damaged.workspace.folder, null);
+    assert.equal(damaged.workspace.tabs[0].tree.profile, 'powershell');
+  }
+});
+
+test('a failed primary replacement leaves first launch clean and retains the last good layout', t => {
+  const dir = temporary(t);
+  const file = path.join(dir, 'workspace.json');
+  const first = freshWorkspace(dir);
+  const next = freshWorkspace(path.join(dir, 'Next project'));
+  const renameSync = fs.renameSync;
+  let blockPrimary = true;
+  t.mock.method(fs, 'renameSync', (source, destination) => {
+    if (blockPrimary && destination === file) throw new Error('Replacement failed.');
+    return renameSync(source, destination);
+  });
+  assert.throws(() => saveWorkspace(file, first), /Replacement failed/);
+  assert.equal(loadWorkspace(file).recovery, null);
+  assert.deepEqual(fs.readdirSync(dir), []);
+  blockPrimary = false;
+  saveWorkspace(file, first);
+  blockPrimary = true;
+  assert.throws(() => saveWorkspace(file, next), /Replacement failed/);
+  assert.deepEqual(loadWorkspace(file), { workspace: first, recovery: null });
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['workspace.json', 'workspace.json.bak']);
+  fs.writeFileSync(file, '{');
+  assert.deepEqual(loadWorkspace(file), { workspace: first, recovery: 'backup' });
+});
+
+test('workspace IPC reports recovery, rejects other windows and frames, and preserves a cancelled selection', async t => {
+  const dir = temporary(t);
+  const file = path.join(dir, 'workspace-v1.json');
+  const previous = freshWorkspace(path.join(dir, 'Previous project'));
+  saveWorkspace(file, previous);
+  saveWorkspace(file, freshWorkspace());
+  fs.writeFileSync(file, '{');
+  const handlers = new Map();
+  const window = new EventEmitter();
+  const frame = { url: APP_URL };
+  const owner = Object.assign(new EventEmitter(), { mainFrame: frame, isDestroyed: () => false });
+  window.webContents = owner;
+  let previewAddress;
+  let pickerResult = { canceled: true, filePaths: [] };
+  const stop = attachWorkspace({
+    ipcMain: { handle: (name, handler) => handlers.set(name, handler), removeHandler: name => handlers.delete(name) },
+    dialog: { showOpenDialog: async () => pickerResult },
+    preview: { open: address => { previewAddress = address; } },
+    window, userData: dir
+  });
+  const event = { sender: owner, senderFrame: frame };
+  const read = handlers.get('workspace:read');
+  assert.throws(() => read({ sender: {}, senderFrame: frame }), /cannot access/);
+  assert.throws(() => read({ sender: owner, senderFrame: { url: APP_URL } }), /cannot access/);
+  const openPreview = handlers.get('preview:open');
+  assert.throws(() => openPreview({ sender: {}, senderFrame: frame }, 'http://localhost:3000'), /cannot access/);
+  assert.equal(previewAddress, undefined);
+  openPreview(event, 'http://localhost:3000');
+  assert.equal(previewAddress, 'http://localhost:3000');
+  const original = read(event);
+  assert.deepEqual(original, { ...previous, recovery: 'backup' });
+  assert.equal(await handlers.get('workspace:open')(event), null);
+  assert.deepEqual(read(event), original);
+  pickerResult = { canceled: false, filePaths: [dir] };
+  assert.equal((await handlers.get('workspace:open')(event)).folder, dir);
+  assert.deepEqual(loadWorkspace(file), { workspace: read(event), recovery: null });
+  assert.equal(read(event).recovery, undefined);
+  await stop();
+  assert.throws(() => handlers.get('terminal:start')(event, {}), /workspace is closing/);
+  assert.equal(await handlers.get('workspace:open')(event), null);
+  window.emit('closed');
+  assert.equal(handlers.size, 0);
+});
+
+test('workspace names and order survive a layout save', t => {
+  const folder = temporary(t);
+  const file = path.join(folder, 'workspace.json');
+  const layout = freshWorkspace(folder);
+  layout.tabs[0].name = '  Build\n  ';
+  layout.tabs.unshift({ ...freshWorkspace(folder).tabs[0], name: 'Design' });
+  saveWorkspace(file, layout);
+  assert.deepEqual(loadWorkspace(file).workspace.tabs.map(tab => tab.name), ['Design', 'Build']);
+});
+
+test('only explicit workspace pins survive layout validation', () => {
+  const layout = freshWorkspace();
+  layout.tabs[0].pinned = true;
+  layout.tabs.push({...freshWorkspace().tabs[0], pinned: 'false'});
+  const restored = validateWorkspace(JSON.parse(JSON.stringify(layout)), null);
+  assert.equal(restored.tabs[0].pinned, true);
+  assert.equal(restored.tabs[1].pinned, undefined);
+});

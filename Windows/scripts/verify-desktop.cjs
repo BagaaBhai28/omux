@@ -3,6 +3,7 @@ const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const { READY_MARKER } = require('../src/readiness.cjs');
+const { bundleFiles } = require('./bundle.cjs');
 
 function queryWindows(command, extraEnv = {}) {
   const executable = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe');
@@ -25,7 +26,7 @@ function prepareCheckout(repoRoot, destination, run = spawnSync) {
   fs.cpSync(repoRoot, destination, {
     recursive: true, dereference: false,
     filter: source => !path.relative(repoRoot, source).split(path.sep)
-      .some(part => part === 'node_modules' || part === 'dist')
+      .some(part => part === 'node_modules' || part === 'dist' || part === 'preview')
   });
   const cwd = path.join(destination, 'Windows');
   for (const name of ['node_modules', 'dist']) {
@@ -91,19 +92,16 @@ async function main() {
   `, { OMUX_VERIFY_EXECUTABLE: electronPath });
   verifyResult(exitCode, log, remaining);
   const sourceHashes = {};
-  for (const name of ['assets.cjs', 'main.cjs', 'readiness.cjs', 'preload.cjs', 'index.html', 'renderer.js', 'styles.css']) {
-    const source = fs.readFileSync(path.join(cwd, 'src', name));
+  for (const [name, file] of Object.entries(bundleFiles(cwd))) {
+    const source = fs.readFileSync(file);
     const built = fs.readFileSync(path.join(cwd, 'dist', name));
     if (!source.equals(built)) throw new Error(`Built file differs from verified source: ${name}`);
     sourceHashes[name] = createHash('sha256').update(source).digest('hex');
   }
-  const artwork = fs.readFileSync(path.join(destination, 'docs/branding/omux-icon.png'));
-  if (!artwork.equals(fs.readFileSync(path.join(cwd, 'dist/omux-icon.png')))) throw new Error('Built artwork differs from repository artwork.');
-  sourceHashes['omux-icon.png'] = createHash('sha256').update(artwork).digest('hex');
   const report = {
     checkedAt: new Date().toISOString(), ...host, standardUser: true, checkoutPath: destination,
     node: process.version, electron: require('../package.json').devDependencies.electron,
-    excludedCopyDirectories: ['node_modules', 'dist'], freshDependencyInstall: true,
+    excludedCopyDirectories: ['node_modules', 'dist', 'preview'], freshDependencyInstall: true,
     rendererContentsVerified: true, pageLoadedAndWindowShown: true,
     isolatedAppData: true, sourceHashes,
     cleanExitCode: exitCode, remainingElectronProcesses: remaining.length, result: 'PASS'

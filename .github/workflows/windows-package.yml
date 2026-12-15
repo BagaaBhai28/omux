@@ -1,0 +1,62 @@
+name: Windows preview package
+
+on:
+  workflow_dispatch:
+  workflow_call:
+    outputs:
+      artifact-id:
+        description: ID of the tested Windows preview installer artifact
+        value: ${{ jobs.windows.outputs.artifact-id }}
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows x64 installer and terminal tests
+    runs-on: windows-2025
+    timeout-minutes: 20
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    defaults:
+      run:
+        working-directory: Windows
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: Windows/package-lock.json
+      - name: Install locked dependencies
+        run: npm ci --ignore-scripts
+      - name: Check and test the desktop package
+        run: |
+          npm run check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm test
+      - name: Build the Windows x64 preview installer
+        env:
+          OMUX_UPDATE_PUBLIC_KEY: ${{ vars.OMUX_UPDATE_PUBLIC_KEY }}
+        run: |
+          $nsis = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
+          if (-not (Test-Path $nsis)) {
+            choco install nsis --version=3.11 --yes --no-progress
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          $env:MAKENSIS = $nsis
+          npm run package:windows
+      - name: Test install, native terminals, workspace restore, and uninstall
+        run: ./scripts/test-installer.ps1
+      - id: upload
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: omux-windows-x64-preview-${{ github.run_number }}-${{ github.run_attempt }}
+          path: |
+            Windows/preview/*-setup.exe
+            Windows/preview/SHA256SUMS.txt
+            Windows/preview/windows-verification.json
+          if-no-files-found: error
+          compression-level: 0

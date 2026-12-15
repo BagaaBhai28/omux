@@ -1,13 +1,14 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
+const { bundleFiles } = require('./bundle.cjs');
 
 function start() {
-  if (process.platform !== 'win32' || process.arch !== 'x64') {
-    throw new Error('This preview targets Windows 11 x64. Build checks can run on other platforms.');
+  if (!['win32','linux'].includes(process.platform) || process.arch !== 'x64') {
+    throw new Error('This preview targets Windows 11 x64 or Linux x64. Build checks can run on other platforms.');
   }
   const root = path.resolve(__dirname, '..');
-  for (const name of ['main.cjs', 'assets.cjs', 'readiness.cjs', 'preload.cjs', 'index.html', 'renderer.js', 'styles.css', 'omux-icon.png']) {
+  for (const name of Object.keys(bundleFiles(root))) {
     if (!fs.existsSync(path.join(root, 'dist', name))) throw new Error(`Missing dist/${name}. Run npm run build first.`);
   }
   let executable;

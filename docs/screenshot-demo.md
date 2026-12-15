@@ -9,7 +9,7 @@ From a clean checkout, build and open Omux with the existing [macOS build guide]
 The demo itself needs only Python 3 from the macOS command-line tools and can run from the repository root:
 
 ```sh
-git clone https://github.com/bibek200620/omux.git
+git clone https://github.com/Omnix-hq/omux.git
 cd omux
 python3 --version
 ```

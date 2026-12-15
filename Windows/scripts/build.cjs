@@ -1,14 +1,14 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { bundleFiles } = require('./bundle.cjs');
 
 const root = path.resolve(__dirname, '..');
-const files = ['main.cjs', 'assets.cjs', 'readiness.cjs', 'preload.cjs', 'index.html', 'renderer.js', 'styles.css'];
-const artwork = path.resolve(root, '../docs/branding/omux-icon.png');
+const files = bundleFiles(root);
 
 function build() {
   // Check all inputs before touching the previous build.
-  for (const file of [...files.map(name => path.join(root, 'src', name)), artwork]) {
+  for (const file of Object.values(files)) {
     if (!fs.statSync(file).isFile()) throw new Error(`Expected a file: ${file}`);
     if (/\.(cjs|js)$/.test(file)) {
       const result = spawnSync(process.execPath, ['--check', file], { encoding: 'utf8', windowsHide: true });
@@ -16,8 +16,7 @@ function build() {
     }
   }
   fs.mkdirSync(path.join(root, 'dist'), { recursive: true });
-  for (const name of files) fs.copyFileSync(path.join(root, 'src', name), path.join(root, 'dist', name));
-  fs.copyFileSync(artwork, path.join(root, 'dist', 'omux-icon.png'));
+  for (const [name, source] of Object.entries(files)) fs.copyFileSync(source, path.join(root, 'dist', name));
   console.log('[Omux build] Created Windows/dist with the local renderer and repository artwork.');
 }
 

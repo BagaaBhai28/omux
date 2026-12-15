@@ -321,10 +321,78 @@ private struct TerminalList: View {
 }
 
 private struct TerminalOutputEnd: PreferenceKey {
-    static let defaultValue: CGFloat = 0
+    struct Measurement: Equatable {
+        let output: String
+        let bottom: CGFloat
+    }
 
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = nextValue()
+    static let defaultValue: Measurement? = nil
+
+    static func reduce(value: inout Measurement?, nextValue: () -> Measurement?) {
+        value = nextValue() ?? value
+    }
+}
+
+private struct TerminalOutputView: View {
+    let output: String
+    @AppStorage("terminalTextSize") private var textSize = 14
+    @AppStorage("followTerminalOutput") private var followOutput = true
+    @ViewState private var measuredOutput: String?
+    @ViewState private var atLatestOutput = true
+
+    var body: some View {
+        GeometryReader { viewport in
+            ScrollViewReader { proxy in
+                ScrollView([.vertical, .horizontal]) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(verbatim: output)
+                            .font(.system(size: Double(textSize), design: .monospaced))
+                            .lineSpacing(2)
+                            .fixedSize(horizontal: true, vertical: true)
+                            .textSelection(.enabled)
+                        Color.clear.frame(width: 1, height: 1).id("latest")
+                            .background {
+                                GeometryReader { marker in
+                                    Color.clear.preference(key: TerminalOutputEnd.self, value: .init(
+                                        output: output, bottom: marker.frame(in: .named("terminal-output")).maxY
+                                    ))
+                                }
+                            }
+                    }
+                    .padding(16)
+                }
+                .defaultScrollAnchor(.topLeading)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .background(.black)
+                .foregroundStyle(.white)
+                .coordinateSpace(name: "terminal-output")
+                .onPreferenceChange(TerminalOutputEnd.self) { measurement in
+                    guard let measurement else { return }
+                    if measuredOutput != measurement.output {
+                        // Follow only after this snapshot has laid out its bottom marker.
+                        measuredOutput = measurement.output
+                        if followOutput && atLatestOutput {
+                            proxy.scrollTo("latest", anchor: .bottomLeading)
+                            return
+                        }
+                    }
+                    atLatestOutput = measurement.bottom <= viewport.size.height + 16
+                }
+                .toolbar {
+                    Menu {
+                        #if os(iOS)
+                        Button("Copy Output") { UIPasteboard.general.string = output }
+                        #endif
+                        Button("Jump to Latest") { proxy.scrollTo("latest", anchor: .bottomLeading) }
+                        Button("Increase Text Size") { textSize = min(22, textSize + 1) }
+                        Button("Decrease Text Size") { textSize = max(11, textSize - 1) }
+                        Toggle("Follow New Output", isOn: $followOutput)
+                    } label: {
+                        Label("Terminal Options", systemImage: "ellipsis.circle")
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -333,9 +401,6 @@ private struct TerminalDetail: View {
     let terminalID: UUID
     let title: String
     @ViewState private var input = ""
-    @AppStorage("terminalTextSize") private var textSize = 14
-    @AppStorage("followTerminalOutput") private var followOutput = true
-    @ViewState private var atLatestOutput = true
 
     private var terminal: TerminalSessionInfo? {
         connection.terminals.first { $0.id == terminalID }
@@ -350,51 +415,8 @@ private struct TerminalDetail: View {
             if let screen = connection.screen, screen.session.id == terminalID {
                 let visibleLines = screen.lines.reversed().drop(while: \.isEmpty).reversed()
                 let output = ((screen.scrollback ?? []) + visibleLines).joined(separator: "\n")
-                GeometryReader { viewport in
-                    ScrollViewReader { proxy in
-                        ScrollView([.vertical, .horizontal]) {
-                            VStack(alignment: .leading, spacing: 0) {
-                                Text(verbatim: output)
-                                    .font(.system(size: Double(textSize), design: .monospaced))
-                                    .lineSpacing(2)
-                                    .fixedSize(horizontal: true, vertical: true)
-                                    .textSelection(.enabled)
-                                Color.clear.frame(width: 1, height: 1).id("latest")
-                                    .background {
-                                        GeometryReader { marker in
-                                            Color.clear.preference(key: TerminalOutputEnd.self,
-                                                                   value: marker.frame(in: .named("terminal-output")).maxY)
-                                        }
-                                    }
-                            }
-                            .padding(16)
-                        }
-                        .defaultScrollAnchor(.topLeading)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                        .background(.black)
-                        .foregroundStyle(.white)
-                        .coordinateSpace(name: "terminal-output")
-                        .onChange(of: output, initial: true) { _, _ in
-                            if followOutput && atLatestOutput { proxy.scrollTo("latest", anchor: .bottomLeading) }
-                        }
-                        .onPreferenceChange(TerminalOutputEnd.self) { bottom in
-                            atLatestOutput = bottom <= viewport.size.height + 16
-                        }
-                        .toolbar {
-                            Menu {
-                                #if os(iOS)
-                                Button("Copy Output") { UIPasteboard.general.string = output }
-                                #endif
-                                Button("Jump to Latest") { proxy.scrollTo("latest", anchor: .bottomLeading) }
-                                Button("Increase Text Size") { textSize = min(22, textSize + 1) }
-                                Button("Decrease Text Size") { textSize = max(11, textSize - 1) }
-                                Toggle("Follow New Output", isOn: $followOutput)
-                            } label: {
-                                Label("Terminal Options", systemImage: "ellipsis.circle")
-                            }
-                        }
-                    }
-                }
+                TerminalOutputView(output: output)
+                    .id(terminalID)
             } else if let reason = connection.outputError {
                 ContentUnavailableView("Output Unavailable", systemImage: "lock", description: Text(reason))
             } else if terminal != nil {
