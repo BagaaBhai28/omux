@@ -599,7 +599,7 @@ private func waitForScreen(_ hub: SessionHub, _ id: UUID, containing marker: Str
 }
 
 @MainActor
-@Test func closeReopenQuitAndEndKeepTheShellUntilExplicitStop() async throws {
+@Test func splitWorkspaceRestoresTerminalsUntilExplicitStop() async throws {
     let folder = FileManager.default.temporaryDirectory
         .appending(path: "omux-lifecycle-\(UUID().uuidString)", directoryHint: .isDirectory)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
@@ -618,44 +618,92 @@ private func waitForScreen(_ hub: SessionHub, _ id: UUID, containing marker: Str
     defer { host.stop() }
     let id = terminal.id
     let workspace = model.active
-    let pane = workspace.focusedPane
-    let terminalTab = pane.active
-    model.addTab(.browser, to: pane, workspace: workspace)
-    model.select(terminalTab, in: pane, workspace: workspace)
+    let left = workspace.focusedPane
+    let terminalTab = left.active
+    model.split(.right, pane: left, workspace: workspace)
+    let right = workspace.focusedPane
+    let rightTabID = right.selectedID
+    let rightTerminal = try #require(model.activeTerminal)
+    let rightHost = try #require(rightTerminal.persistence)
+    defer { rightHost.stop() }
+    #expect(workspace.tree.panes.map(\.id) == [left.id, right.id])
 
-    try model.sessions.send(Data("omux_walkthrough=still-here; printf '\\nOMUX_LIFECYCLE_READY\\n'\r".utf8), to: id)
-    try #require(await waitForScreen(model.sessions, id, containing: "OMUX_LIFECYCLE_READY"))
+    let rightMarker = "OMUX_LIFECYCLE_RIGHT"
+    try model.sessions.send(Data("printf '\\nOMUX_LIFECYCLE_%s\\n' RIGHT\r".utf8), to: rightTerminal.id)
+    try #require(await waitForScreen(model.sessions, rightTerminal.id, containing: rightMarker))
+    let rightPID = try #require(rightHost.shellPID)
+
+    model.focusPane(toward: .left)
+    #expect(workspace.focusedPaneID == left.id)
+    model.addTab(.browser, to: left, workspace: workspace)
+    let browserTab = left.active
+    model.cycleTab(by: 1)
+    #expect(left.selectedID == terminalTab.id)
+    #expect(model.activeTerminal?.id == id)
+    model.cycleTab(by: 1)
+    #expect(left.selectedID == browserTab.id)
+    model.cycleTab(by: -1)
+    try #require(model.activeTerminal?.id == id)
+
+    let waitingMarker = "OMUX_LIFECYCLE_WAITING"
+    let command = #"printf '\nOMUX_LIFECYCLE_%s\n' WAITING; IFS= read -r answer; printf '\nOMUX_LIFECYCLE_REPLY=%s\n' "$answer""#
+    try model.sessions.send(Data((command + "\r").utf8), to: id)
+    try #require(await waitForScreen(model.sessions, id, containing: waitingMarker))
     let pid = try #require(host.shellPID)
 
     model.closeActiveTab()
     #expect(model.closedTerminals.map(\.id) == [id])
-    #expect(model.sessions.sessions.isEmpty)
+    #expect(workspace.focusedPaneID == left.id && left.selectedID == browserTab.id)
+    #expect(model.sessions.sessions.map(\.id) == [rightTerminal.id])
     #expect(Darwin.kill(pid, 0) == 0)
+    #expect(Darwin.kill(rightPID, 0) == 0)
 
     model.reopenClosedTerminal()
     try #require(model.activeTerminal?.id == id)
-    try model.sessions.send(Data("printf '\\nPID %s, marker %s\\n' \"$$\" \"$omux_walkthrough\"\r".utf8), to: id)
-    let marker = "PID \(pid), marker still-here"
-    try #require(await waitForScreen(model.sessions, id, containing: marker), "Reopening should keep the shell and its variable.")
+    #expect(workspace.focusedPaneID == left.id)
+    try #require(await waitForScreen(model.sessions, id, containing: waitingMarker), "Reopening should restore the waiting prompt.")
+    #expect(model.activeTerminal?.persistence?.shellPID == pid)
+    #expect(right.selectedID == rightTabID)
 
+    model.focusPane(toward: .right)
+    try #require(model.activeTerminal?.id == rightTerminal.id)
     model.shutdown()
     #expect(model.sessions.sessions.isEmpty)
     let restored = AppModel(services: WorkspaceServices(preferences: preferences, terminalHelper: helper), windowID: windowID)
     defer {
-        restored.activeTerminal?.close()
         restored.shutdown()
     }
-    try #require(restored.activeTerminal?.id == id)
     #expect(restored.active.id == workspace.id)
-    try #require(await waitForScreen(restored.sessions, id, containing: marker), "Relaunching should restore the output.")
-    try restored.sessions.send(Data("printf '\\nRestored PID %s, marker %s\\n' \"$$\" \"$omux_walkthrough\"\r".utf8), to: id)
-    try #require(await waitForScreen(restored.sessions, id, containing: "Restored \(marker)"), "The restored shell should still accept input.")
+    guard case .split(_, .right, .leaf(let restoredLeft), .leaf(let restoredRight)) = restored.active.tree else {
+        Issue.record("Relaunching should restore the same two-pane layout.")
+        return
+    }
+    #expect(restoredLeft.tabs.count == 2)
+    #expect(restoredRight.tabs.count == 1)
+    #expect(restored.active.focusedPaneID == restoredRight.id)
+    try #require(restored.activeTerminal?.id == rightTerminal.id)
+    #expect(restored.activeTerminal?.persistence?.shellPID == rightPID)
+    try #require(await waitForScreen(restored.sessions, rightTerminal.id, containing: rightMarker))
+
+    restored.focusPane(toward: .left)
+    #expect(restored.active.focusedPaneID == restoredLeft.id)
+    try #require(restored.activeTerminal?.id == id, "Relaunching should keep the left pane's selected terminal tab.")
+    #expect(restored.activeTerminal?.persistence?.shellPID == pid)
+    try #require(await waitForScreen(restored.sessions, id, containing: waitingMarker), "Relaunching should restore the waiting prompt.")
+    try restored.sessions.send(Data("still-here\r".utf8), to: id)
+    try #require(await waitForScreen(restored.sessions, id, containing: "OMUX_LIFECYCLE_REPLY=still-here"),
+                 "The original command should still accept its reply.")
 
     restored.endActiveTerminal()
-    #expect(restored.sessions.sessions.isEmpty)
+    #expect(restored.sessions.sessions.map(\.id) == [rightTerminal.id])
     #expect(restored.closedTerminals.isEmpty)
+    #expect(restored.active.tree.panes.count == 2 && restored.active.focusedPaneID == restoredLeft.id)
+    #expect(restored.activeBrowser != nil)
     for _ in 0..<180 {
-        if Darwin.kill(pid, 0) == -1, errno == ESRCH { return }
+        if Darwin.kill(pid, 0) == -1, errno == ESRCH {
+            #expect(Darwin.kill(rightPID, 0) == 0)
+            return
+        }
         try await Task.sleep(for: .milliseconds(30))
     }
     Issue.record("End Terminal Session did not stop the disposable shell.")
