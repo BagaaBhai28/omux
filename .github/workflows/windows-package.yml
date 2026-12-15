@@ -71,6 +71,10 @@ jobs:
         run: |
           $baseline = Resolve-Path "../windows-upgrade-baseline/Windows/preview/omux-windows-x64-$env:WINDOWS_UPGRADE_BASELINE_VERSION-setup.exe"
           ./scripts/test-installer.ps1 -BaselineInstaller $baseline.Path -BaselineRevision $env:WINDOWS_UPGRADE_BASELINE_REVISION
+      - name: Test upgrade rollback and cancellation while Omux is running
+        run: |
+          $env:MAKENSIS = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
+          ./scripts/test-installer-upgrade.ps1
       - id: upload
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
