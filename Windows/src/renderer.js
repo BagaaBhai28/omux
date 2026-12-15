@@ -788,16 +788,23 @@
       tree.ratio = Math.min(0.85, Math.max(0.15, ratio));
       fitSplit();
     };
+    const pointerPosition = event => across ? event.clientX : event.clientY;
+    const startEdge = bounds => across ? bounds.left : bounds.top;
+    const axisSize = bounds => across ? bounds.width : bounds.height;
+    let grabOffset = 0;
     fitSplit();
     divider.addEventListener('pointerdown', event => {
-      if (event.button !== 0) return;
+      if (event.button !== 0 || !event.isPrimary) return;
+      grabOffset = pointerPosition(event) - startEdge(divider.getBoundingClientRect());
       divider.setPointerCapture(event.pointerId);
       event.preventDefault();
     });
     divider.addEventListener('pointermove', event => {
       if (!divider.hasPointerCapture(event.pointerId)) return;
       const bounds = split.getBoundingClientRect();
-      changeRatio(across ? (event.clientX - bounds.left) / bounds.width : (event.clientY - bounds.top) / bounds.height);
+      const paneSpace = axisSize(bounds) - axisSize(divider.getBoundingClientRect());
+      if (paneSpace <= 0) return;
+      changeRatio((pointerPosition(event) - startEdge(bounds) - grabOffset) / paneSpace);
     });
     divider.addEventListener('lostpointercapture', () => {
       save();
