@@ -62,16 +62,22 @@ function Test-InstalledPreview([string]$Executable, [string]$Record, [string]$Da
     Get-Content (Join-Path $DataPath $Record) -Raw | ConvertFrom-Json
 }
 
-function New-PreviewWorkspace([string]$ProjectPath, [string]$DataPath) {
+function New-PreviewWorkspace([string]$ProjectPath, [string]$DataPath, [switch]$IncludeMissingWSL) {
     New-Item -ItemType Directory -Path $ProjectPath, $DataPath | Out-Null
     Set-Content -LiteralPath (Join-Path $ProjectPath 'omux-preview-probe.txt') -Value 'project directory check'
     $tab = [guid]::NewGuid().ToString()
     $pane = [guid]::NewGuid().ToString()
+    $tabs = @(@{ id = $tab; active = $pane; tree = @{ id = $pane; profile = 'powershell' } })
+    if ($IncludeMissingWSL) {
+        $wslTab = [guid]::NewGuid().ToString()
+        $wslPane = [guid]::NewGuid().ToString()
+        $tabs += @{ id = $wslTab; active = $wslPane; tree = @{ id = $wslPane; profile = "wsl:Omux missing $wslPane" } }
+    }
     @{
         version = 1
         folder = $ProjectPath
         active = $tab
-        tabs = @(@{ id = $tab; active = $pane; tree = @{ id = $pane; profile = 'powershell' } })
+        tabs = $tabs
     } | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8NoBOM -LiteralPath (Join-Path $DataPath 'workspace-v1.json')
 }
 
@@ -204,7 +210,7 @@ function Test-PreviewUpgrade([string]$Name, [switch]$LeaveStaleVersion) {
 }
 
 try {
-    New-PreviewWorkspace $project $data
+    New-PreviewWorkspace $project $data -IncludeMissingWSL
     Install-Preview $Installer $install
     $executable = Get-RegisteredPreview $install $candidateVersion
     $env:OMUX_VERIFY_RESTORE = '0'
