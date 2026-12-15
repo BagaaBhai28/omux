@@ -88,6 +88,11 @@ function Install-Preview([string]$SetupPath, [string]$InstallPath) {
         taskkill.exe /F /T /PID $setup.Id | Out-Null
         throw 'The installer did not exit in 120 seconds.'
     }
+    if (($setup.ExitCode -shr 16) -eq 13) {
+        $code = $setup.ExitCode -band 0xffff
+        $reason = [ComponentModel.Win32Exception]::new($code).Message
+        throw "Could not move the previous installation (Windows error $code). $reason"
+    }
     if ($setup.ExitCode -ne 0) { throw "Installer exited with $($setup.ExitCode)." }
 }
 

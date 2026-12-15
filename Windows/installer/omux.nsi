@@ -181,11 +181,29 @@ Section "Install Omux"
     StrCmp $RegisteredInstall "" activate
     Call WaitForOmuxExit
     IfErrors cancel
-    StrCpy $FailureExit 13
-    StrCpy $FailureMessage "Setup could not move the previous installation. Close Omux and try again."
-    ClearErrors
-    Rename "$INSTDIR" "$Transaction\previous"
-    IfErrors failed
+    ; A shell or scanner can briefly hold files after the app exits.
+    ; Never replace an existing backup or move across volumes.
+    StrCpy $3 40
+  move_previous:
+    System::Call 'kernel32::MoveFileExW(w "$INSTDIR", w "$Transaction\previous", i 0) i.r0 ?e'
+    Pop $1
+    StrCmp $0 0 +2
+      Goto activate
+    ; Access denied, sharing violation or lock violation. Bound the wait to 10s.
+    ${If} $1 == 5
+    ${OrIf} $1 == 32
+    ${OrIf} $1 == 33
+      ${If} $3 > 0
+        IntOp $3 $3 - 1
+        Sleep 250
+        Goto move_previous
+      ${EndIf}
+    ${EndIf}
+    ; Preserve the failure stage in the high word for silent installs.
+    IntOp $FailureExit $1 | 0x000D0000
+    StrCpy $FailureMessage "Setup could not move the previous installation (Windows error $1). Close Omux and try again."
+    DetailPrint "$FailureMessage"
+    Goto failed
 
   activate:
     StrCpy $FailureExit 14

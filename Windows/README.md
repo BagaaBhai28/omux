@@ -22,6 +22,10 @@ only relevant to development tooling and are unnecessary for the installed app.
 Use **Settings → Apps → Installed apps → Omux Windows Preview → Uninstall** to
 remove it. Workspace metadata stays under `%APPDATA%\Omux`.
 
+If Windows briefly locks the previous installation, setup retries the move
+for up to ten seconds. If the move still fails, setup reports the Windows
+error and leaves the previous installation in place.
+
 If setup cannot activate the replacement files, it restores the previous
 installation. If setup was interrupted or reports that it could not restore
 Omux, close the app and look in the installation directory's parent for the
