@@ -14,6 +14,8 @@ const { resolveShell, terminalSessions } = require('../src/terminal.cjs');
 const { createWSLProfiles } = require('../src/wsl.cjs');
 const { freshWorkspace, validateWorkspace, loadWorkspace, saveWorkspace } = require('../src/workspace.cjs');
 
+const resolveTestShell = profile => resolveShell(profile, {}, () => true);
+
 function temporary(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'Omux test é '));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -26,7 +28,38 @@ test('shell profiles use system paths and prefer PowerShell 7', () => {
     name: 'PowerShell 7', file: 'C:\\Program Files\\PowerShell\\7\\pwsh.exe', args: ['-NoLogo']
   });
   assert.match(resolveShell('powershell', env, () => false).file, /WindowsPowerShell\\v1\.0\\powershell\.exe$/);
-  assert.equal(resolveShell('cmd', env).file, 'C:\\Windows\\System32\\cmd.exe');
+  assert.equal(resolveShell('cmd', env, () => true).file, 'C:\\Windows\\System32\\cmd.exe');
+});
+
+test('an unavailable Command Prompt reports how to retry and leaves the pane reusable', async t => {
+  const folder = temporary(t);
+  const systemRoot = { SystemRoot: 'D:/Windows' };
+  const expected = path.win32.join('D:/Windows', 'System32', 'cmd.exe');
+  let available = false;
+  let terminal;
+  let starts = 0;
+  const sessions = terminalSessions({ isDestroyed: () => true }, {
+    shell: profile => resolveShell(profile, systemRoot, file => available && file === expected),
+    spawn(file, args, options) {
+      starts++;
+      if (!available) throw new Error('Failed to start PTY.');
+      assert.equal(file, expected);
+      assert.deepEqual(args, ['/d']);
+      assert.equal(options.cwd, folder);
+      terminal = { onExit(handler) { this.exit = handler; }, onData() {} };
+      return terminal;
+    }
+  });
+  const request = { id: randomUUID(), profile: 'cmd', cols: 80, rows: 24 };
+  await assert.rejects(sessions.start(request, folder), /could not find cmd\.exe.*Restart Shell/);
+  assert.equal(starts, 0);
+  assert.equal(sessions.hasLive(), false);
+
+  available = true;
+  assert.deepEqual(await sessions.start(request, folder), { name: 'Command Prompt', notice: '' });
+  assert.equal(starts, 1);
+  terminal.exit({ exitCode: 0 });
+  assert.equal(sessions.hasLive(), false);
 });
 
 test('terminal sessions isolate output and input, coalesce resize, and close independently', async t => {
@@ -35,6 +68,7 @@ test('terminal sessions isolate output and input, coalesce resize, and close ind
   const processes = [];
   const owner = { isDestroyed: () => false, send: (...args) => events.push(args) };
   const session = terminalSessions(owner, {
+    shell: resolveTestShell,
     spawn: (file, args, options) => {
       const calls = [];
       const terminal = {
@@ -86,6 +120,7 @@ test('workspace shutdown waits for all exits, including panes already closing', 
     isDestroyed: () => true,
     send: () => assert.fail('Shutdown must not send terminal events to a destroyed window.')
   }, {
+    shell: resolveTestShell,
     spawn() {
       const pty = { kills: 0, kill() { this.kills++; }, onExit(fn) { this.exit = fn; }, onData() {} };
       ptys.push(pty);
@@ -173,6 +208,7 @@ test('a pending WSL launch leaves local shells available and cannot spawn after 
   let onExit;
   const folder = temporary(t);
   const terminal = terminalSessions({}, {
+    shell: resolveTestShell,
     wsl: { shell(_name, _folder, value) { signal = value; return promise; } },
     spawn(file, args, options) {
       spawned.push({ file, args, options });
