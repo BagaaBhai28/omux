@@ -17,3 +17,11 @@ supabase/.temp/
 google-services.json
 GoogleService-Info.plist
 **/xcuserdata/
+
+# Local distribution credentials
+*.jks
+*.keystore
+*.pfx
+*.p12
+*.p8
+*.key

@@ -33,6 +33,18 @@ struct PullRequestStatusView: View {
                 Link("#\(pull.number) \(pull.title ?? "Pull Request")", destination: pull.url)
                     .font(.headline)
                 Text(pull.reviewStatus)
+                let failed = pull.checks.filter { $0.outcome == .failed }.map { $0.label + " " + ($0.url?.absoluteString ?? "") }
+                let comments = ((pull.reviews ?? []) + (pull.comments ?? [])).compactMap { $0.body }.filter { !$0.isEmpty }
+                HStack {
+                    Button("Review failed checks…") {
+                        AgentDraft.review("Investigate failed checks and test a local fix", source: pull.url.absoluteString,
+                                          context: failed.joined(separator: "\n"), terminal: workspace.owner?.activeTerminal)
+                    }.disabled(failed.isEmpty)
+                    Button("Review feedback…") {
+                        AgentDraft.review("Evaluate this feedback before editing and test any fixes", source: pull.url.absoluteString,
+                                          context: comments.joined(separator: "\n"), terminal: workspace.owner?.activeTerminal)
+                    }.disabled(comments.isEmpty)
+                }
                 if let task = OmnixTaskLink(workspace.note) {
                     HStack {
                         Link("Open Omnix Task", destination: task.url)

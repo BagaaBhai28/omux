@@ -71,7 +71,7 @@ struct RemoteRequest: Codable {
     enum Operation: String, Codable {
         case list, screen, input, reply, receipt, redeem, authenticate, commandPermission
         case attachmentStart, attachmentChunk, attachmentFinish, attachmentCancel
-        case previewList, previewOpen
+        case previewList, previewOpen, reviewSnapshot, reviewProposal
     }
     let id: UUID
     let operation: Operation
@@ -82,10 +82,13 @@ struct RemoteRequest: Codable {
     var includeAppearance: Bool? = nil
     var includeScrollback: Bool? = nil
     var attachmentName: String? = nil
+    var pasteUpload: Bool? = nil
     var uploadFolder: String? = nil
     var uploadConflict: String? = nil
     var approvalToken: Data? = nil
     var approveCommand: Bool? = nil
+    var trustedSession: UUID? = nil
+    var reviewKind: String? = nil
     var previewPort: UInt16? = nil
 }
 
@@ -95,11 +98,17 @@ struct RemoteReply: Codable {
     var screen: TerminalSnapshot?
     var error: String?
     var accepted: Bool?
+    var reviewID: UUID?
+    var reviewRows: [[String]]?
+    var supportsReview: Bool?
     var previewPorts: [UInt16]?
     var pairingPort: UInt16?
     var pairingKey: Data?
     var viewOnly: Bool?
+    var uploadedPath: String?
+    var pastedUpload: Bool?
     var uploadedName: String?
+    var trustedSession: UUID?
     var uploadNameConflict: Bool?
 }
 
@@ -163,6 +172,19 @@ final class RemotePeer {
         }
     }
     private var writes = 0
+    // Stop reading JSON before asynchronous listener verification. Otherwise the
+    // outstanding frame read consumes the first HTTP request meant for the relay.
+    private var switchingToPreview = false
+
+    func beginPreview() {
+        switchingToPreview = true
+        readDeadline?.cancel()
+        previewDeadline = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(10))
+            if !Task.isCancelled { self?.close(RemoteSessionError.timeout) }
+        }
+    }
+
     private var preview: NWConnection?
     private var previewDeadline: Task<Void, Never>?
     var onReady: (() -> Void)?
@@ -242,15 +264,16 @@ final class RemotePeer {
                 if let data { self.consume(data) }
                 if let error { self.close(error) }
                 else if complete { self.close() }
-                else if self.preview == nil { self.receive() }
+                else if !self.switchingToPreview && self.preview == nil { self.receive() }
             }
         }
     }
 
-    func openPreview(_ port: UInt16, acknowledgement: RemoteReply,
+    func openPreview(_ port: UInt16, ipv6: Bool = false, acknowledgement: RemoteReply,
                      verifyService: @escaping @MainActor () async -> Bool) {
         readDeadline?.cancel()
-        let upstream = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
+        previewDeadline?.cancel()
+        let upstream = NWConnection(host: ipv6 ? "::1" : "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
         preview = upstream
         previewDeadline = Task { [weak self] in
             try? await Task.sleep(for: .seconds(8))
@@ -319,7 +342,7 @@ final class RemotePeer {
         let wasEmpty = buffer.isEmpty
         buffer.append(data)
         var receivedFrame = false
-        while !closed, preview == nil, let newline = buffer.firstIndex(of: 10) {
+        while !closed, !switchingToPreview, preview == nil, let newline = buffer.firstIndex(of: 10) {
             let frame = Data(buffer[..<newline])
             buffer.removeSubrange(buffer.startIndex...newline)
             guard !frame.isEmpty, frame.count <= Self.frameLimit else {
@@ -329,7 +352,7 @@ final class RemotePeer {
             receivedFrame = true
             onFrame?(frame)
         }
-        if enforcesReadDeadlines, preview == nil, !closed, wasEmpty || receivedFrame { scheduleReadDeadline() }
+        if enforcesReadDeadlines, !switchingToPreview, preview == nil, !closed, wasEmpty || receivedFrame { scheduleReadDeadline() }
         if buffer.count > Self.frameLimit { close(RemoteSessionError.invalidMessage) }
     }
 }

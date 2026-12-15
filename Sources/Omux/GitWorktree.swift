@@ -10,6 +10,9 @@ enum GitWorktree {
         let reviewDecision: String?
         let reviewRequests: [Reviewer]?
         let statusCheckRollup: [Check]?
+        struct Review: Codable, Sendable { let body: String? }
+        var reviews: [Review]? = nil
+        var comments: [Review]? = nil
 
         struct Reviewer: Codable, Sendable {
             let login: String?
@@ -133,7 +136,7 @@ enum GitWorktree {
         process.executableURL = URL(fileURLWithPath: executable)
         process.currentDirectoryURL = folder
         process.arguments = ["pr", "view", "--json",
-                             "number,state,url,title,isDraft,reviewDecision,reviewRequests,statusCheckRollup"]
+                             "number,state,url,title,isDraft,reviewDecision,reviewRequests,statusCheckRollup,reviews,comments"]
         process.environment = ProcessInfo.processInfo.environment.merging(["GH_PROMPT_DISABLED": "1"]) { _, new in new }
         process.standardInput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
@@ -158,6 +161,34 @@ enum GitWorktree {
         return pull
     }
 
+    private static func parentFolder(of folder: URL) -> URL? {
+        let path = folder.path
+        let parent = (path as NSString).deletingLastPathComponent
+        guard !parent.isEmpty, parent.utf8.count < path.utf8.count else { return nil }
+        return URL(fileURLWithPath: parent, isDirectory: true)
+    }
+
+    static func repositoryName(in folder: URL) -> String? {
+        var root = folder.standardizedFileURL
+        while root.path != "/" {
+            let marker = root.appendingPathComponent(".git")
+            var directory: ObjCBool = false
+            if FileManager.default.fileExists(atPath: marker.path, isDirectory: &directory) {
+                if !directory.boolValue, let pointer = readLine(from: marker), pointer.hasPrefix("gitdir: ") {
+                    let git = URL(fileURLWithPath: String(pointer.dropFirst(8)), isDirectory: true, relativeTo: root)
+                    if let common = readLine(from: git.appendingPathComponent("commondir")) {
+                        let shared = URL(fileURLWithPath: common, isDirectory: true, relativeTo: git).standardizedFileURL
+                        if shared.lastPathComponent == ".git" { return shared.deletingLastPathComponent().lastPathComponent }
+                    }
+                }
+                return root.lastPathComponent
+            }
+            guard let parent = parentFolder(of: root) else { break }
+            root = parent
+        }
+        return nil
+    }
+
     static func branch(in folder: URL) -> String? {
         var directory = folder.standardizedFileURL
         while true {
@@ -180,8 +211,7 @@ enum GitWorktree {
                 }
                 return nil
             }
-            let parent = directory.deletingLastPathComponent()
-            guard parent.path != directory.path, !parent.path.isEmpty else { return nil }
+            guard let parent = parentFolder(of: directory) else { return nil }
             directory = parent
         }
     }

@@ -31,13 +31,16 @@ struct BrowserAccountView: View {
                 Text(usesOmnixAccount ? "Omnix account" : (account.project?.url.host ?? ""))
                     .font(.caption).foregroundStyle(.secondary)
                 if account.needsAuthorization {
-                    Button("Verify Account in Browser") { Task { await account.startSignIn() } }
+                    Button("Sign in again") { Task { await account.startSignIn() } }
                 } else if account.needsSessionSave {
                     Button("Save Sign-In Again", action: account.saveCurrentSession)
                 }
                 Button("Sign Out") { Task { await account.signOut() } }
             case .waitingForBrowser:
-                status("Finish signing in with Google in your browser.")
+                status("Finish signing in to Omnix in your browser.")
+                if account.signInURL != nil {
+                    Button("Reopen Sign-In Page") { Task { await account.reopenSignIn() } }
+                }
                 Button("Cancel Sign-In", action: account.cancelSignIn)
             case .waitingForLocalBrowser:
                 status("Approve your local session in your browser.")
@@ -62,6 +65,10 @@ struct BrowserAccountView: View {
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }
         }
+        .onChange(of: account.phase) { previous, phase in
+            if phase == .signedIn, previous == .waitingForBrowser || previous == .confirming,
+               !account.needsSessionSave { dismiss() }
+        }
         .frame(width: 400)
         .padding(22)
         .task {
@@ -78,12 +85,9 @@ struct BrowserAccountView: View {
                  ? "Use the same Omnix account on your Mac and phone to connect automatically."
                  : (project.url.host ?? ""))
                 .font(.caption).foregroundStyle(.secondary)
-            Button(usesOmnixAccount ? "Sign In with Omnix" : "Sign In with Google") {
+            Button(usesOmnixAccount ? "Sign in with Omnix" : "Continue with Google") {
                 Task { await account.startSignIn() }
-            }
-            .buttonStyle(.bordered)
-            Text("Continue with Google in your browser.")
-                .font(.caption).foregroundStyle(.secondary)
+            }.buttonStyle(.borderedProminent)
             if account.canRetrySession {
                 Button("Check Saved Session Again") { Task { await account.restore() } }
             }
@@ -105,8 +109,7 @@ struct BrowserAccountView: View {
             } else {
                 DisclosureGroup("Configure Google Sign-In") { projectFields.padding(.top, 8) }
             }
-            Divider()
-            Button("Sign In Locally in Browser") { Task { await account.startLocalSignIn() } }
+
         }
     }
 
