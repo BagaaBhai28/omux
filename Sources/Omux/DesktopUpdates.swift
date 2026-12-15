@@ -1,6 +1,7 @@
 import AppKit
 import Observation
 import Sparkle
+import UserNotifications
 
 @MainActor
 @Observable
@@ -12,6 +13,48 @@ final class DesktopUpdates: NSObject, SPUUpdaterDelegate, @preconcurrency SPUSta
     private let defaults = UserDefaults.standard
     private(set) var updateAvailable = false
     private(set) var canCheck = true
+    private(set) var version = ""
+    private(set) var automatic = false
+    private(set) var configured = false
+    private(set) var ready = false
+    @ObservationIgnored private var install: (() -> Void)?
+    var label: String { ready ? "Install and Relaunch" : "Download " + version }
+
+    func setAutomatic(_ enabled: Bool) {
+        guard let updater = controller?.updater else { return }
+        updater.automaticallyDownloadsUpdates = enabled
+        automatic = updater.automaticallyDownloadsUpdates
+        if automatic && updateAvailable && updater.canCheckForUpdates {
+            updater.checkForUpdatesInBackground()
+        }
+    }
+
+    func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
+        guard canOfferDownload(item) else { return }
+        version = item.displayVersionString
+        defaults.set(version, forKey: "OmuxPendingVersion")
+        setAvailable(true)
+        let key = "OmuxAnnouncedBuild"
+        guard defaults.string(forKey: key) != item.versionString else { return }
+        defaults.set(item.versionString, forKey: key)
+        let title = "Omux " + version + " is available"
+        Task {
+            let center = UNUserNotificationCenter.current()
+            guard (try? await center.requestAuthorization(options: [.alert])) == true else { return }
+            let content = UNMutableNotificationContent()
+            content.title = title
+            content.body = "Open Omux to review this update."
+            try? await center.add(UNNotificationRequest(identifier: "omux.release", content: content, trigger: nil))
+        }
+    }
+
+    func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem,
+                 immediateInstallationBlock handler: @escaping () -> Void) -> Bool {
+        install = handler
+        ready = true
+        setAvailable(true)
+        return true
+    }
 
     @ObservationIgnored private lazy var controller: SPUStandardUpdaterController? = {
         guard let value = Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") as? String,
@@ -24,6 +67,9 @@ final class DesktopUpdates: NSObject, SPUUpdaterDelegate, @preconcurrency SPUSta
 
     func start() {
         guard checkObservation == nil, let controller else { return }
+        configured = true
+        version = defaults.string(forKey: "OmuxPendingVersion") ?? ""
+        automatic = controller.updater.automaticallyDownloadsUpdates
         updateAvailable = build.map { defaults.string(forKey: Self.pendingUpdateKey) == $0 } ?? false
         if !updateAvailable { defaults.removeObject(forKey: Self.pendingUpdateKey) }
         checkObservation = controller.updater.observe(\.canCheckForUpdates, options: [.initial, .new]) { [weak self] updater, _ in
@@ -34,6 +80,15 @@ final class DesktopUpdates: NSObject, SPUUpdaterDelegate, @preconcurrency SPUSta
     }
 
     func check() {
+        if let install {
+            let alert = NSAlert()
+            alert.messageText = "Install Omux " + version + " and relaunch?"
+            alert.informativeText = "Save your work first. Relaunching will close your terminals."
+            alert.addButton(withTitle: "Later")
+            alert.addButton(withTitle: "Install and Relaunch")
+            if alert.runModal() == .alertSecondButtonReturn { install() }
+            return
+        }
         if let controller {
             if controller.updater.canCheckForUpdates { controller.checkForUpdates(nil) }
         } else {

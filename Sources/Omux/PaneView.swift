@@ -75,21 +75,16 @@ struct PaneView: View {
             HStack(spacing: 5) {
                 tabList
                 Rectangle().fill(Palette.line).frame(width: 1, height: 19)
-                HStack(spacing: 2) {
-                    ToolButton(icon: "terminal", title: shortcuts.title("New Terminal Tab", for: .newTerminalTab)) {
-                        model.addTab(.terminal, to: pane, workspace: workspace)
-                    }
-                    ToolButton(icon: "globe", title: shortcuts.title("New Browser Tab", for: .newBrowserTab)) {
-                        model.addTab(.browser, to: pane, workspace: workspace)
-                    }
-                    ToolButton(icon: "rectangle.split.2x1", title: shortcuts.label(for: .splitRight).map { "Split Right (\($0))" } ?? "Split Right") {
-                        model.split(.right, pane: pane, workspace: workspace)
-                    }
-                    ToolButton(icon: "rectangle.split.1x2", title: shortcuts.label(for: .splitDown).map { "Split Down (\($0))" } ?? "Split Down") {
-                        model.split(.down, pane: pane, workspace: workspace)
-                    }
+                if contentSize.width > 0 && contentSize.width < 460 {
+                    Menu("Pane") {
+                        Button("New Terminal Tab") { model.addTab(.terminal, to: pane, workspace: workspace) }
+                        Button("New Browser Tab") { model.addTab(.browser, to: pane, workspace: workspace) }
+                        Button("Split Right") { model.split(.right, pane: pane, workspace: workspace) }
+                        Button("Split Down") { model.split(.down, pane: pane, workspace: workspace) }
+                    }.fixedSize().padding(.trailing, 6)
+                } else {
+                    paneActions(shortcuts)
                 }
-                .padding(.trailing, 5)
             }
             .frame(height: 37)
             .background(Palette.chrome)
@@ -109,6 +104,24 @@ struct PaneView: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel(workspace.accessibilityLabel(for: pane))
         .accessibilityValue(isFocused ? Text("Active pane") : Text("Inactive pane"))
+    }
+
+    private func paneActions(_ shortcuts: WorkspaceShortcuts) -> some View {
+        HStack(spacing: 5) {
+            ToolButton(icon: "terminal", title: shortcuts.title("New Terminal Tab", for: .newTerminalTab)) {
+                model.addTab(.terminal, to: pane, workspace: workspace)
+            }
+            ToolButton(icon: "globe", title: shortcuts.title("New Browser Tab", for: .newBrowserTab)) {
+                model.addTab(.browser, to: pane, workspace: workspace)
+            }
+            ToolButton(icon: "rectangle.split.2x1", title: shortcuts.label(for: .splitRight).map { "Split Right (\($0))" } ?? "Split Right") {
+                model.split(.right, pane: pane, workspace: workspace)
+            }
+            ToolButton(icon: "rectangle.split.1x2", title: shortcuts.label(for: .splitDown).map { "Split Down (\($0))" } ?? "Split Down") {
+                model.split(.down, pane: pane, workspace: workspace)
+            }
+        }
+        .padding(.trailing, 6)
     }
 
     private func dropDirection(at point: CGPoint) -> SplitDirection? {
@@ -388,6 +401,9 @@ struct BrowserPane: View {
                         session.navigate()
                         addressFocused = false
                     }
+                if session.isPickingDesign {
+                    Text("Click an element · Esc to cancel").font(.caption)
+                }
                 ToolButton(icon: "arrow.up.right.square", title: "Open in Google Chrome", action: session.openInChrome)
                     .disabled(session.isPrivate || (session.url == nil && session.address.isEmpty))
                 if let profile = session.profile {
@@ -404,6 +420,8 @@ struct BrowserPane: View {
                     Button("Actual Size", action: session.resetZoom)
                     Divider()
                     Button("View Page Source", action: session.showPageSource)
+                    Button("Design Mode · Pick Element", action: session.beginDesignPick)
+                        .disabled(session.isPickingDesign || session.isPrivate || !BrowserSession.isLocalDevelopmentURL(session.view.url))
                     Button("Inspect Page…") { session.showsPageTester = true }
                     Button("Import Cookies for This Site…") { session.showsCookieImporter = true }
                     Button("Save Page Screenshot…", action: session.saveScreenshot)
@@ -453,6 +471,10 @@ struct BrowserPane: View {
             }
         }
         .onAppear { session.loadRestoredPageIfNeeded() }
+        .alert("Design Mode", isPresented: Binding(get: { session.designError != nil },
+              set: { if !$0 { session.designError = nil } })) {
+            Button("OK") { session.designError = nil }
+        } message: { Text(session.designError ?? "") }
         .sheet(isPresented: $session.showsPageSource, onDismiss: { session.pageSource = nil }) {
             BrowserPageSourceView(source: session.pageSource ?? "")
         }
@@ -485,7 +507,11 @@ private struct BrowserPageSourceView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Page Source").font(.headline)
+                Text(source.hasPrefix("Selector: ") ? "Design Mode" : "Page Source").font(.headline)
+                Button("Copy") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(source, forType: .string)
+                }
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }

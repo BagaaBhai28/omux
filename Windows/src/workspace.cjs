@@ -6,10 +6,12 @@ const { wslDistribution } = require('./wsl.cjs');
 const MAX_PANES = 16;
 const MAX_LAYOUT_BYTES = 64 * 1024;
 const isID = value => typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
-const isProfile = value => value === 'powershell' || value === 'cmd' || wslDistribution(value) !== null;
+const isProfile = value => process.platform === 'linux'
+  ? ['bash','sh'].includes(value)
+  : value === 'powershell' || value === 'cmd' || wslDistribution(value) !== null;
 
 function freshWorkspace(folder = null) {
-  const tab = { id: randomUUID(), tree: { id: randomUUID(), profile: 'powershell' } };
+  const tab = { id: randomUUID(), tree: { id: randomUUID(), profile: process.platform === 'linux' ? 'bash' : 'powershell' } };
   tab.active = tab.tree.id;
   return { version: 1, folder, active: tab.id, tabs: [tab] };
 }
@@ -43,7 +45,10 @@ function validateWorkspace(data, folder) {
     const panes = new Set();
     const id = visitID(tab?.id);
     const tree = visitTree(tab.tree, panes, 0);
-    return { id, tree, active: panes.has(tab.active) ? tab.active : panes.values().next().value };
+    const name = typeof tab.name === 'string' ? tab.name.trim().replace(/[\x00-\x1f\x7f]/g, '').slice(0, 80) : '';
+    const location = typeof tab.folder === 'string' && path.isAbsolute(tab.folder) ? tab.folder : null;
+    const link = typeof tab.workLink==='string' && /^https:\/\/(www\.omni-x\.co\.in\/tasks\?id=[a-f0-9-]{36}|github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d+)$/.test(tab.workLink);
+    return { id, tree, ...(link ? {workLink:tab.workLink}:{}), ...(tab.pinned === true ? { pinned: true } : {}), ...(location ? {folder:location}:{}), ...(Number.isSafeInteger(tab.order) ? { order: tab.order } : {}), ...(name ? { name } : {}), active: panes.has(tab.active) ? tab.active : panes.values().next().value };
   });
   return { version: 1, folder, active: tabs.some(tab => tab.id === data.active) ? data.active : tabs[0].id, tabs };
 }

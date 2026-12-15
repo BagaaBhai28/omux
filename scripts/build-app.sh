@@ -50,6 +50,7 @@ install -m 644 scripts/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
 if [[ -d "$bin_dir/SwiftTerm_SwiftTerm.bundle" ]]; then
     cp -R "$bin_dir/SwiftTerm_SwiftTerm.bundle" "$app/Contents/Resources/"
 fi
+install -m 644 Sources/OmuxSessions/Resources/DesignPicker.txt "$app/Contents/Resources/DesignPicker.txt"
 install -m 644 Sources/OmuxSessions/Resources/OmnixAccount.json "$app/Contents/Resources/OmnixAccount.json"
 install -m 644 LICENSE "$app/Contents/Resources/LICENSE"
 install -m 644 .build/checkouts/SwiftTerm/LICENSE "$app/Contents/Resources/SwiftTerm-LICENSE.txt"
@@ -61,7 +62,7 @@ if [[ -n "${OMUX_UPDATE_FEED_URL:-}" || -n "${OMUX_UPDATE_PUBLIC_KEY:-}" ]]; the
     plutil -insert SUFeedURL -string "$OMUX_UPDATE_FEED_URL" "$plist"
     plutil -insert SUPublicEDKey -string "$OMUX_UPDATE_PUBLIC_KEY" "$plist"
     plutil -insert SUEnableAutomaticChecks -bool YES "$plist"
-    plutil -insert SUAllowsAutomaticUpdates -bool NO "$plist"
+    plutil -insert SUAllowsAutomaticUpdates -bool YES "$plist"
     if [[ "${OMUX_UPDATE_REQUIRE_SIGNED_FEED:-0}" == 1 ]]; then
         plutil -insert SUVerifyUpdateBeforeExtraction -bool YES "$plist"
         plutil -insert SURequireSignedFeed -bool YES "$plist"
@@ -81,6 +82,10 @@ done
 codesign "${signing_args[@]}" "$sparkle"
 codesign "${signing_args[@]}" "$app/Contents/Helpers/omux-pty"
 codesign "${signing_args[@]}" "$app/Contents/Helpers/omuxctl"
+if [[ "${OMUX_EMBEDDED:-0}" == 1 ]]; then
+    (cd NetworkHelper && go build -mod=readonly -trimpath -o "$app/Contents/Helpers/omux-network" .)
+    codesign "${signing_args[@]}" "$app/Contents/Helpers/omux-network"
+fi
 codesign "${signing_args[@]}" "$app"
 if [[ -d "$destination" ]]; then
     mv "$destination" "$staging/previous.app"

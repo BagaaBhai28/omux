@@ -23,7 +23,7 @@ struct ToolButton: View {
     let icon: String
     let title: String
     var accessibilityTitle: String? = nil
-    var foreground = Palette.muted
+    var foreground = Palette.text
     var shortcutHint: String? = nil
     var avatar: CGImage? = nil
     var action: () -> Void
@@ -43,7 +43,7 @@ struct ToolButton: View {
                 }
             }
                 .offset(y: shortcutHint == nil ? 0 : -5)
-                .frame(width: 28, height: 27)
+                .frame(width: 32, height: 30)
                 .overlay(alignment: .bottom) {
                     if let shortcutHint { ShortcutBadge(keys: shortcutHint) }
                 }
@@ -101,6 +101,9 @@ struct WorkspaceView: View {
     let windowID: UUID
     let updates: DesktopUpdates
     @ViewState private var pendingCommand: (() -> Void)?
+    @ViewState private var renameTarget: Workspace?
+    @ViewState private var workspaceName = ""
+    @ViewState private var receivedPreview: String?
     @ViewState private var sidebarSearch = ""
     @ViewState private var showsSidebarSearch = false
     @ViewState private var sidebarDetails: Workspace?
@@ -131,7 +134,17 @@ struct WorkspaceView: View {
                     .id(workspace.id)
                     .frame(minWidth: model.filesVisible ? 350 : 450, maxWidth: .infinity, maxHeight: .infinity)
                     .layoutPriority(1)
-                if model.filesVisible {
+                if let receivedPreview, model.services.receipts.contains(where: { $0.path == receivedPreview }) {
+                    let file = URL(fileURLWithPath: receivedPreview)
+                    VStack {
+                        HStack {
+                            Text(file.lastPathComponent).lineLimit(1).truncationMode(.middle)
+                            Spacer()
+                            Button("Close") { self.receivedPreview = nil }
+                        }.padding(10)
+                        FilePreview(url: file).id(file)
+                    }.frame(minWidth: 220, idealWidth: 350, maxWidth: 600)
+                } else if model.filesVisible {
                     Group {
                         if let endpoint = workspace.connection?.sshEndpoint {
                             SSHExplorer(model: model, endpoint: endpoint).id(workspace.id)
@@ -151,10 +164,22 @@ struct WorkspaceView: View {
         .preferredColorScheme(.dark)
         .navigationTitle(workspace.title == "omux" ? "omux" : "\(workspace.title) — omux")
         .navigationDocument(workspace.folder)
+        .alert("Rename Workspace", isPresented: Binding(
+            get: { renameTarget != nil }, set: { if !$0 { renameTarget = nil } }
+        ), presenting: renameTarget) { target in
+            TextField(target.defaultTitle, text: $workspaceName)
+            Button("Cancel", role: .cancel) {}
+            Button("Save") {
+                target.name = String(workspaceName.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
+                model.scheduleLayoutSave()
+            }
+        } message: { target in
+            Text(target.folder.path(percentEncoded: false))
+        }
         .toolbar {
             ToolbarItem(placement: .navigation) { workspaceControls }
             ToolbarItem(placement: .primaryAction) {
-                HStack(spacing: 3) {
+                HStack(spacing: 7) {
                     if workspace.connection?.tmuxSessionName != nil {
                         ToolButton(icon: workspace.tmuxMirror == nil ? "rectangle.split.2x2" : "terminal",
                                    title: workspace.tmuxMirror == nil ? "Mirror tmux Panes" : "Show Standard Terminal") {
@@ -162,24 +187,17 @@ struct WorkspaceView: View {
                         }
                     }
                     ToolButton(icon: "iphone", title: "Mobile Access") { model.showsMobileAccess = true }
-                    if updates.updateAvailable {
-                        ToolButton(icon: "arrow.down.circle", title: "Update available", action: updates.check)
-                            .overlay(alignment: .topTrailing) {
-                                Circle()
-                                    .fill(Color(nsColor: .systemBlue))
-                                    .frame(width: 7, height: 7)
-                                    .padding(3)
-                                    .allowsHitTesting(false)
-                                    .accessibilityHidden(true)
-                            }
-                            .disabled(!updates.canCheck)
-                    }
                     DesktopAccountMenu(model: model)
                     ToolButton(icon: "sidebar.right", title: WorkspaceShortcuts(storedShortcuts)
                         .title(model.filesVisible ? "Hide Files" : "Show Files", for: .toggleFiles)) {
                         model.filesVisible.toggle()
                     }
                 }
+            }
+        }
+        .onChange(of: model.account.phase) { previous, current in
+            if current == .signedIn, previous == .waitingForBrowser || previous == .confirming {
+                windows.raiseActiveWindow()
             }
         }
         .sheet(isPresented: $model.showsAccount) {
@@ -192,7 +210,10 @@ struct WorkspaceView: View {
             CreateFileView(model: model, request: request)
         }
         .sheet(item: $model.gitDiff) { request in
-            GitDiffView(request: request)
+            GitDiffView(request: request, terminal: model.activeTerminal, model: model)
+        }
+        .sheet(item: $model.issueSource) { source in
+            IssueListView(model: model, source: source)
         }
         .sheet(isPresented: $model.showsOmnixTaskHandoff) {
             OmnixTaskHandoffView(model: model, folder: model.active.folder)
@@ -282,13 +303,13 @@ struct WorkspaceView: View {
             }
             let notificationTitle = model.terminalAlerts.isEmpty
                 ? "Notifications" : "Notifications · \(model.terminalAlerts.count) unread"
-            ToolButton(icon: model.terminalAlerts.isEmpty ? "bell" : "bell.badge",
+            ToolButton(icon: updates.updateAvailable ? "bell.badge" : "bell",
                        title: shortcuts.title(notificationTitle, for: .notifications),
                        shortcutHint: shortcuts.label(for: .notifications).flatMap { shortcutHint($0) }) {
                 model.showsNotifications.toggle()
             }
             .popover(isPresented: $model.showsNotifications, arrowEdge: .top) {
-                WorkspaceNotifications(model: model)
+                WorkspaceNotifications(model: model, updates: updates)
             }
 
             ToolButton(icon: "plus", title: newWorkspace.map { "New Workspace (\($0))" } ?? "New Workspace",
@@ -329,7 +350,7 @@ struct WorkspaceView: View {
         let indexed = Array(model.workspaces.enumerated()).filter { item in
             let workspace = item.element
             if !query.isEmpty {
-                let fields = [workspace.title, workspace.note, workspace.group, workspace.folder.path, workspace.gitBranch ?? ""]
+                let fields = [workspace.title, workspace.note, workspace.group, workspace.sidebarFolder.path, workspace.sidebarBranch ?? ""]
                 guard fields.contains(where: { $0.localizedCaseInsensitiveContains(query) }) else { return false }
             }
             guard model.sidebarMode == .attention else { return true }
@@ -369,6 +390,19 @@ struct WorkspaceView: View {
             }
             .padding(.horizontal, 12)
             .frame(height: 36)
+            HStack(spacing: 6) {
+                Button("GitHub") { model.issueSource = .github }
+                    .help("Browse repository issues")
+                Button("Changes") { model.showGitDiff() }
+                    .help("Review code, commit and open a pull request")
+            }
+            .buttonStyle(.bordered)
+            .padding(.bottom, 8)
+            Button { model.issueSource = .omnix } label: {
+                Label("Omnix", systemImage: "checklist").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered).padding(.horizontal, 10).padding(.bottom, 8)
+            .help("Browse tasks, decisions and initiatives")
             if showsSidebarSearch {
                 TextField("Filter workspaces", text: $sidebarSearch)
                     .padding(.horizontal, 10).padding(.bottom, 8)
@@ -421,6 +455,10 @@ struct WorkspaceView: View {
 
     private func workspaceGroupButton(_ group: String) -> some View {
         let collapsed = model.collapsedGroups.contains(group)
+        let unread = collapsed && model.workspaces.contains { workspace in
+            !workspace.isPinned && workspace.group == group &&
+                model.terminalAlerts.contains { $0.workspaceID == workspace.id }
+        }
         return Button {
             if collapsed { model.collapsedGroups.remove(group) }
             else { model.collapsedGroups.insert(group) }
@@ -429,6 +467,7 @@ struct WorkspaceView: View {
                 Image(systemName: collapsed ? "chevron.right" : "chevron.down")
                     .font(.system(size: 9, weight: .semibold))
                 Text(group).lineLimit(1)
+                if unread { Image(systemName: "bell.fill").foregroundStyle(.yellow) }
                 if model.pinnedGroups.contains(group) {
                     Image(systemName: "pin").accessibilityLabel("Pinned")
                 }
@@ -442,7 +481,7 @@ struct WorkspaceView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(group)
-        .accessibilityValue(collapsed ? "Collapsed" : "Expanded")
+        .accessibilityValue(unread ? "Collapsed, unread alerts" : collapsed ? "Collapsed" : "Expanded")
         .contextMenu {
             let pinned = model.pinnedGroups.contains(group)
             Button(pinned ? "Unpin Group" : "Pin Group") {
@@ -454,31 +493,40 @@ struct WorkspaceView: View {
 
     private func windowRow(_ workspace: Workspace, shortcutNumber: Int?) -> some View {
         let active = workspace.id == model.selectedWorkspaceID
-        let activity = workspace.tree.panes.flatMap(\.tabs).compactMap { tab -> String? in
-            if case .terminal(let terminal) = tab.content { return terminal.activity?.rawValue.capitalized }
-            return nil
-        }.first
+        let unread = model.terminalAlerts.filter { $0.workspaceID == workspace.id }
+        let statuses = workspace.tree.panes.flatMap(\.tabs).compactMap { tab -> String? in
+            guard case .terminal(let terminal) = tab.content else { return nil }
+            if !terminal.isRunning { return "Exited" }
+            return terminal.activity?.rawValue.capitalized ?? "Running"
+        }
+        let activity = ["Blocked", "Error", "Working", "Running", "Done", "Idle", "Exited"].first { statuses.contains($0) }
         return HStack(spacing: 0) {
             Button {
                 model.select(workspace)
             } label: {
                 HStack(spacing: 8) {
-                    Image(systemName: workspace.isPinned ? "pin.fill" : "macwindow")
+                    Image(systemName: !unread.isEmpty ? "bell.fill" : workspace.isPinned ? "pin.fill" : "macwindow")
                         .frame(width: 15)
-                        .foregroundStyle(active ? .white : Palette.muted)
+                        .foregroundStyle(unread.isEmpty ? (active ? Color.white : Palette.muted) : Color.yellow)
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(workspace.title)
                             .font(.system(size: 12, weight: active ? .semibold : .medium))
                             .foregroundStyle(active ? .white : Palette.text)
                             .lineLimit(1)
+                        if let latest = unread.first {
+                            Text(unread.count == 1 ? latest.title : "\(unread.count) alerts · \(latest.title)")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(active ? Color.white : Color.yellow)
+                                .lineLimit(2)
+                        }
                         if !compactSidebar, !workspace.note.isEmpty {
                             Text(workspace.note)
                                 .font(.system(size: 11))
                                 .lineLimit(1)
                                 .foregroundStyle(active ? .white.opacity(0.90) : Palette.muted)
                         }
-                        if !compactSidebar, let branch = workspace.gitBranch {
+                        if !compactSidebar, let branch = workspace.sidebarBranch {
                             Label(branch, systemImage: "arrow.triangle.branch")
                                 .font(.system(size: 10, design: .monospaced))
                                 .lineLimit(1)
@@ -494,7 +542,7 @@ struct WorkspaceView: View {
                         if !compactSidebar, let activity {
                             Label(activity, systemImage: "circle.dotted").font(.system(size: 10)).lineLimit(1)
                         }
-                        Text((workspace.folder.path as NSString).abbreviatingWithTildeInPath)
+                        Text((workspace.sidebarFolder.path as NSString).abbreviatingWithTildeInPath)
                             .font(.system(size: 10, design: .monospaced))
                             .foregroundStyle(active ? .white.opacity(0.90) : Palette.muted)
                             .lineLimit(1)
@@ -525,9 +573,9 @@ struct WorkspaceView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(SidebarRowStyle(selected: false, hoverBackground: active ? .white.opacity(0.12) : Palette.chrome))
-            .help(workspace.folder.path)
+            .help(workspace.sidebarFolder.path)
             .accessibilityAddTraits(active ? [.isSelected] : [])
-            .accessibilityValue(workspace.isPinned ? "Pinned" : "")
+            .accessibilityValue(unread.isEmpty ? (workspace.isPinned ? "Pinned" : "") : "\(unread.count) unread alerts")
             if model.showsShortcutHints, let shortcutNumber {
                 ShortcutBadge(keys: "⌘\(shortcutNumber)")
                     .frame(width: 28)
@@ -554,6 +602,10 @@ struct WorkspaceView: View {
                       systemImage: workspace.isPinned ? "pin.slash" : "pin")
             }
             Divider()
+            Button("Rename Workspace…") {
+                workspaceName = workspace.name
+                renameTarget = workspace
+            }
             Button("Edit Workspace Details…") { model.workspaceBeingEdited = workspace }
             Button("Build Status and Log…") { sidebarDetails = workspace }
             if workspace.gitBranch != nil {
@@ -588,6 +640,12 @@ struct WorkspaceView: View {
             return nil
         }
         return HStack(spacing: 9) {
+            if updates.updateAvailable {
+                Button(action: updates.check) {
+                    Label(updates.label, systemImage: updates.ready ? "arrow.clockwise" : "arrow.down.circle.fill")
+                        .foregroundStyle(Color(nsColor: .systemBlue))
+                }.buttonStyle(.plain).disabled(!updates.canCheck && !updates.ready)
+            }
             DesktopUtilities(model: model)
             Rectangle().fill(Palette.line).frame(width: 1, height: 12)
             Image(systemName: surface.icon)
@@ -633,8 +691,11 @@ struct WorkspaceView: View {
                         if !model.mobileAccess.previewPorts.contains(port) {
                             Button("Share port \(String(port)) with paired phones") {
                                 Task {
-                                    guard let listener = await WorkspacePorts.previewListener(port: port) else { return }
-                                    model.mobileAccess.sharePreview(port) {
+                                    guard let listener = await WorkspacePorts.previewListener(port: port) else {
+                                        model.error = "Couldn’t verify a single local server on this port. Check that it’s running and try again."
+                                        return
+                                    }
+                                    model.mobileAccess.sharePreview(port, ipv6: listener.hasPrefix("v6:")) {
                                         await WorkspacePorts.previewListener(port: port) == listener
                                     }
                                 }
@@ -650,6 +711,7 @@ struct WorkspaceView: View {
                 .fixedSize()
                 .help("Open a local server in Omux")
             }
+            MobileReceipts(preview: $receivedPreview, services: model.services)
             Text(terminals.count == 1 ? "1 shell running" : "\(terminals.count) shells running")
                 .monospacedDigit()
             Rectangle().fill(Palette.line).frame(width: 1, height: 12)
@@ -993,6 +1055,122 @@ struct CreateFileView: View {
         else {
             error = model.error
             model.error = nil
+        }
+    }
+}
+
+private struct MobileReceipts: View {
+    @Binding var preview: String?
+    @ViewState private var editing: String?
+    @ViewState private var draft = ""
+    @ViewState private var deleting: WorkspaceServices.Receipt?
+    @ViewState private var failure: String?
+    @FocusState private var focused: Bool
+    let services: WorkspaceServices
+    @ViewState private var visible = false
+    @ViewState private var copied: String?
+
+    var body: some View {
+        Button {
+            editing = nil
+            failure = nil
+            copied = nil
+            visible = true
+        } label: {
+            Label("Received", systemImage: "tray.and.arrow.down")
+                .frame(height: 24).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Files received from mobile")
+        .popover(isPresented: $visible, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("Received from mobile").font(.headline)
+                    Spacer()
+                    if !services.receipts.isEmpty {
+                        Button("Clear history") { preview = nil; services.clearReceipts() }
+                            .help("Keep files on disk")
+                    }
+                }
+                if let failure { Text(failure).foregroundStyle(.red) }
+                if services.receipts.isEmpty {
+                    Text("Upload a file from your phone to see its Mac path here.")
+                        .foregroundStyle(.secondary)
+                } else {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 10) {
+                            ForEach(services.receipts) { item in
+                                row(item)
+                                Divider()
+                            }
+                        }
+                    }.frame(height: 300)
+                }
+            }
+            .font(.body).foregroundStyle(.primary).padding(16).frame(width: 450)
+            .alert("Move file to Trash?", isPresented: Binding(
+                get: { deleting != nil }, set: { if !$0 { deleting = nil } }
+            ), presenting: deleting) { item in
+                Button("Cancel", role: .cancel) {}
+                Button("Delete", role: .destructive) { change(item, name: nil) }
+            } message: { item in Text(item.path) }
+        }
+    }
+
+    private func change(_ item: WorkspaceServices.Receipt, name: String?) {
+        do {
+            try services.changeReceipt(item, name: name)
+            if preview == item.path { preview = nil }
+            editing = nil
+            copied = nil
+            failure = nil
+        } catch { failure = error.localizedDescription }
+    }
+
+    private func row(_ item: WorkspaceServices.Receipt) -> some View {
+        let file = URL(fileURLWithPath: item.path)
+        let exists = item.available
+        func rename() {
+            guard exists else { return }
+            draft = file.lastPathComponent
+            editing = item.id
+            failure = nil
+        }
+        return VStack(alignment: .leading, spacing: 6) {
+            if editing == item.id {
+                HStack {
+                    TextField("File name", text: $draft).focused($focused)
+                        .onAppear { focused = true }
+                        .onSubmit { change(item, name: draft) }
+                        .onExitCommand { editing = nil }
+                    Button("Save") { change(item, name: draft) }
+                    Button("Cancel") { editing = nil; failure = nil }
+                }
+            } else {
+                Text(file.lastPathComponent).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                    .onTapGesture(count: 2, perform: rename)
+                    .help("Double-click to rename")
+                    .contextMenu { Button("Rename", action: rename).disabled(!exists) }
+                    .accessibilityAction(named: "Rename", rename)
+            }
+            Text(item.path).font(.caption.monospaced()).lineLimit(2).truncationMode(.middle)
+                .textSelection(.enabled).help(item.path)
+            HStack {
+                Text(item.date.formatted(date: .abbreviated, time: .shortened))
+                if !exists { Text("Unavailable") }
+                else if item.temporary { Text("Temporary · up to 15 min") }
+            }.font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Button("Open") { preview = item.path; visible = false }.disabled(!exists)
+                Button(copied == item.id ? "Copied" : "Copy path") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(item.path, forType: .string)
+                    copied = item.id
+                }
+                Button("Reveal") { NSWorkspace.shared.activateFileViewerSelecting([file]) }.disabled(!exists)
+                Spacer()
+                Button("Delete", role: .destructive) { deleting = item }.disabled(!exists)
+            }
         }
     }
 }

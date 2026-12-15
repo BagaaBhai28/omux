@@ -45,6 +45,8 @@ final class BrowserSession: NSObject, WKNavigationDelegate, WKUIDelegate {
     var pageSource: String?
     var showsPageSource = false
     var showsPageTester = false
+    var isPickingDesign = false
+    var designError: String?
     var showsCookieImporter = false
     private(set) var importMessage: String?
     var closedAt: Date?

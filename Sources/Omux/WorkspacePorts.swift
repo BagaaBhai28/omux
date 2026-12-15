@@ -36,7 +36,7 @@ enum WorkspacePorts {
         let scan = Process()
         let pipe = Pipe()
         scan.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
-        scan.arguments = ["-nP", "-a", "-i4TCP:\(port)", "-sTCP:LISTEN", "-Fpfn"]
+        scan.arguments = ["-nP", "-a", "-iTCP:\(port)", "-sTCP:LISTEN", "-Fpfnt"]
         scan.standardInput = FileHandle.nullDevice
         scan.standardError = FileHandle.nullDevice
         scan.standardOutput = pipe
@@ -46,7 +46,7 @@ enum WorkspacePorts {
                 .split(whereSeparator: \.isNewline)
             scan.waitUntilExit()
             let endpoints = fields.filter { $0.first == "n" }
-            let addresses = ["n127.0.0.1:\(port)", "n*:\(port)", "n0.0.0.0:\(port)"]
+            let addresses = ["n[::1]:\(port)", "n[::]:\(port)", "n127.0.0.1:\(port)", "n*:\(port)", "n0.0.0.0:\(port)"]
             guard scan.terminationStatus == 0, endpoints.count == 1,
                   let endpoint = endpoints.first, addresses.contains(String(endpoint)),
                   fields.filter({ $0.first == "p" }).count == 1,
@@ -58,7 +58,8 @@ enum WorkspacePorts {
             let size = Int32(MemoryLayout<socket_fdinfo>.size)
             guard proc_pidfdinfo(pid, descriptor, PROC_PIDFDSOCKETINFO, &socket, size) == size,
                   socket.psi.soi_so != 0, socket.psi.soi_pcb != 0 else { return nil }
-            return "\(pid):\(descriptor):\(socket.psi.soi_so):\(socket.psi.soi_pcb)"
+            let family = fields.contains("tIPv6") ? "v6" : "v4"
+            return "\(family):\(pid):\(descriptor):\(socket.psi.soi_so):\(socket.psi.soi_pcb)"
         } catch {
             return nil
         }

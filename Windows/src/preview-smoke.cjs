@@ -41,8 +41,28 @@ async function exerciseLayout(restoring, recovering) {
     });
   }
 
-  await waitFor('Start both shell profiles', () => panes().length === (restoring ? 2 : 1) &&
-    panes().every(pane => pane.dataset.state === 'running'));
+  await waitFor('Start the saved terminal panes', () => {
+    const visible = panes();
+    const failed = visible.find(pane => pane.dataset.state === 'error');
+    if (failed) {
+      throw new Error(`Shell startup failed for ${failed.dataset.profile}. ${failed.querySelector('.pane-status').textContent}`);
+    }
+    return visible.length === (restoring ? 2 : 1) && visible.every(pane => pane.dataset.state === 'running');
+  });
+  if (['win32','linux'].includes(window.omux.platform)) {
+    const row = find('#tabs [aria-current=true]');
+    const toggle = find('[aria-controls=windows-list]');
+    if (!row || !toggle || getComputedStyle(row).display !== 'grid' ||
+        row.querySelector('strong').textContent !== find('#selected-name').textContent ||
+        !row.querySelector('.activity').textContent || !row.querySelector('small').textContent) {
+      throw new Error('The active Windows row must show its title, activity and folder.');
+    }
+    const width = find('#panes').clientWidth;
+    toggle.click();
+    if (find('#panes').clientWidth <= width) throw new Error('Collapsing Windows did not expand the terminal.');
+    toggle.click();
+    if (find('#panes').clientWidth !== width) throw new Error('Restoring Windows changed the layout.');
+  }
   const notice = find('#workspace-recovery');
   if (recovering ? notice.hidden || notice.textContent !== 'Recovered the previous workspace layout.' : !notice.hidden) {
     throw new Error('The workspace recovery notice did not match the saved layout state.');
@@ -135,7 +155,9 @@ async function exerciseLayout(restoring, recovering) {
   shortcut(third.querySelector('textarea'), 'E');
   if (!find('.split.rows') || panes().length !== 2) throw new Error('The split-down shortcut did not create a pane.');
   shortcut(active().querySelector('textarea'), 'W');
-  if (tabs().length !== 3 || panes().length !== 1) throw new Error('The close shortcut did not close the active pane.');
+  await waitFor('Show the close confirmation', () => find('#protect').open);
+  find('#protect button[value="end"]').click();
+  await waitFor('Close the active split', () => !find('#protect').open && tabs().length === 3 && panes().length === 1);
   input(third, [
     `Set-Content -LiteralPath '${release}' -Value 'release'`,
     `while (-not (Test-Path -LiteralPath '${done}')) { Start-Sleep -Milliseconds 50 }`,
@@ -148,7 +170,9 @@ async function exerciseLayout(restoring, recovering) {
   await waitForPaneFocus(second, 'Restore the first tab’s active pane');
   await waitFor('Display output produced while the original tab was hidden', () => output(first).includes('OMUX-TAB-BACKGROUND'));
   tabs()[1].querySelector('[aria-label="Close terminal tab 2"]').click();
-  if (tabs().length !== 2) throw new Error('Closing the background tab did not remove it.');
+  await waitFor('Show the close confirmation', () => find('#protect').open);
+  find('#protect button[value="end"]').click();
+  await waitFor('Close the background tab', () => !find('#protect').open && tabs().length === 2);
   await waitForPaneFocus(second, 'Closing the background tab leaves the current pane focused');
 
   shortcut(find('#new-tab'), 'PageUp', false);
@@ -161,7 +185,9 @@ async function exerciseLayout(restoring, recovering) {
   await waitFor('Stop only the closed tab’s process and keep the third tab responsive', () =>
     output(third).includes('OMUX-TAB-CLOSED'));
   shortcut(third.querySelector('textarea'), 'W');
-  if (tabs().length !== 1 || panes()[0] !== first) throw new Error('The close shortcut did not return to the original tab.');
+  await waitFor('Show the close confirmation', () => find('#protect').open);
+  find('#protect button[value="end"]').click();
+  await waitFor('Return to the original tab', () => !find('#protect').open && tabs().length === 1 && panes()[0] === first);
   input(first, "Write-Output ('OMUX-TAB-'+'SURVIVOR')");
   await waitFor('Keep the original shell responsive after closing both other tabs', () =>
     output(first).includes('OMUX-TAB-SURVIVOR'));
