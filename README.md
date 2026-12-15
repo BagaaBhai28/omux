@@ -21,6 +21,7 @@ These features describe the development build. Check [published assets](https://
 </p>
 
 <p align="center">
+  <a href="https://omux.site">Website</a> ·
   <a href="#get-started">Get started</a> ·
   <a href="#workflows">Workflows</a> ·
   <a href="#architecture">Architecture</a> ·
@@ -30,7 +31,7 @@ These features describe the development build. Check [published assets](https://
 
 ## Part of the Omnix ecosystem
 
-Omux hosts terminals on your Mac. Pair it with [Omnix App](https://github.com/Omnix-hq/Omnix-App) to reach them from your phone. You can run [Omnix CLI](https://github.com/Omnix-hq/Omnix-CLI) in an Omux terminal and optionally link the CLI to the [hosted Omnix workspace](https://www.omni-x.co.in/). [Explore the Omnix ecosystem](https://www.omni-x.co.in/ecosystem).
+Omux hosts terminals on your Mac. Pair it with [Omnix App](https://github.com/Omnix-hq/Omnix-App) to reach them from your phone. You can run [Omnix CLI](https://omnix-cli.site) in an Omux terminal and optionally link the CLI to the [hosted Omnix workspace](https://www.omni-x.co.in/). [Explore the Omnix ecosystem](https://www.omni-x.co.in/ecosystem).
 
 ## Explore Omux
 
