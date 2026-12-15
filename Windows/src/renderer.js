@@ -587,8 +587,11 @@
   function paneStatus(pane, state, message) {
     pane.element.dataset.state = state;
     updateStatuses();
-    pane.status.textContent = message;
-    pane.status.title = message;
+    const detail = pane.historyTruncated
+      ? ['Older scrollback was truncated.', message].filter(Boolean).join(' ')
+      : message;
+    pane.status.textContent = detail;
+    pane.status.title = detail;
     pane.status.classList.toggle('error', state === 'error');
     pane.retry.hidden = state !== 'error' && state !== 'exited';
   }
@@ -612,6 +615,7 @@
       }
       pane.title.textContent = shell.name;
       pane.title.title = shell.name;
+      if (shell.historyTruncated === true) pane.historyTruncated = true;
       pane.terminal.options.disableStdin = false;
       paneStatus(pane, 'running', shell.notice);
     } catch (error) {

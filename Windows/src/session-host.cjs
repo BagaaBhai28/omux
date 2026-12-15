@@ -4,6 +4,13 @@ const net = require('node:net');
 const crypto = require('node:crypto');
 const {createInterface} = require('node:readline');
 const {terminalSessions} = require('./terminal.cjs');
+const REPLAY_LIMIT = 262_144;
+
+function appendReplayOutput(pane, data) {
+  const history = pane.history + data;
+  if (history.length > REPLAY_LIMIT) pane.historyTruncated = true;
+  pane.history = history.slice(-REPLAY_LIMIT);
+}
 
 const nonce = () => crypto.randomBytes(32).toString('hex');
 function endpoint(secret, platform=process.platform) {
@@ -43,7 +50,7 @@ function serve(secret) {
       const pane=panes.get(id);
       if(!pane)return;
       if(event==='terminal:output'){
-        pane.history=(pane.history+data).slice(-262144);
+        appendReplayOutput(pane,data);
       }else{
         panes.delete(id);
         checkIdle();
@@ -67,9 +74,9 @@ function serve(secret) {
             if(!terminals.running(id))throw Error('The saved shell exited. Restart the pane.');
             pane.client=socket;
             terminals.resize(id,request.cols,request.rows);
-            return done({...pane.shell,history:pane.history,resumed:true});
+            return done({...pane.shell,history:pane.history,historyTruncated:pane.historyTruncated,resumed:true});
           }
-          pane={folder,profile:request.profile,client:socket,history:''};
+          pane={folder,profile:request.profile,client:socket,history:'',historyTruncated:false};
           panes.set(id,pane);
           try {
             pane.started=terminals.start({...request,id},folder);
@@ -138,4 +145,4 @@ function serve(secret) {
   });
 }
 if(require.main===module)process.once('message',serve);
-module.exports={nonce,endpoint,proof,send,read};
+module.exports={appendReplayOutput,nonce,endpoint,proof,send,read};
