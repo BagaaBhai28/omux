@@ -229,6 +229,8 @@ On Mac, select **Account** to open the Omnix sign-in page in your default browse
 
 **Trusted Session** is optional for a phone paired in **Strict Mode**. In Mobile Access, select that phone and choose 15 minutes, 1 hour or 8 hours. On Mac, turn off Current workspace only before pairing for control. On Android 11 or later, tap Unlock, verify with a strong biometric, then tap again to send. Returning from the background requires verification again. If unavailable, choose End trust now on the desktop to return to Strict Mode. Older clients still need desktop approval.
 
+In the standalone Android and iPhone companions, choose **Queued questions** while Codex is waiting for an answer. Sending text types it into the current question. Use the return key to submit it. In a Trusted Session, unlock with biometrics and tap again to send. If the prompt changes, refresh before retrying. Strict Mode still asks for desktop approval.
+
 Trust allows commands as your desktop user across all open terminals. The biometric check is local to the Android app. A compromised phone could send commands during the grant. File uploads and explicit permission decisions still require desktop review. Shell text can perform sensitive actions that Omux cannot identify. Expiry or End trust now returns to per-action review. Revoke or disconnect to remove access entirely. Locking the desktop or quitting ends trust. Running jobs continue.
 
 Standalone downloads use the in-app update mechanism. Managed builds use Microsoft Store or APT for updates. [Store and Debian packaging](Windows/README.md#managed-distribution)

@@ -502,13 +502,15 @@ public final class RemoteSessionHost {
 
     private static let approvalKeys = Set(["\r", "\u{1b}", "\u{1b}[A", "\u{1b}[B"].map { Data($0.utf8) })
 
-    private static func writeDescription(_ request: RemoteRequest) -> String? {
+    private static let questionKeys = Set(["\u{1b}[1;2D", "\u{1b}[Z", "\u{1b}[C", "\u{1b}[D"].map { Data($0.utf8) })
+
+    private static func writeDescription(_ request: RemoteRequest, currentQuestion: Bool) -> String? {
         let text: String
         switch request.operation {
         case .input, .reply:
             guard let data = request.bytes, let decoded = String(data: data, encoding: .utf8),
                   !decoded.isEmpty, !decoded.dropLast().contains(where: \.isNewline),
-                  !decoded.contains("\u{1b}") || approvalKeys.contains(data) else { return nil }
+                  !decoded.contains("\u{1b}") || approvalKeys.contains(data) || (currentQuestion && questionKeys.contains(data)) else { return nil }
             text = decoded
         case .commandPermission:
             return request.approveCommand == true ? "Approve the current command permission" : "Deny the current command permission"
@@ -572,7 +574,14 @@ public final class RemoteSessionHost {
         switch request.operation {
         case .input, .reply, .commandPermission, .attachmentStart:
             guard !access.readOnly, !reviewingWrite, let session,
-                  let detail = Self.writeDescription(request), let approveMobileWrite else {
+                  let approveMobileWrite else {
+                reply.error = "This action requires local review. Use the Mac directly."
+                return reply
+            }
+            let currentQuestion = request.operation == .input && session.isRunning &&
+                session.activity == .blocked && session.codexAction == .question && session.requiresMacReview != true &&
+                request.attentionID != nil && request.attentionID == session.attentionID
+            guard let detail = Self.writeDescription(request, currentQuestion: currentQuestion) else {
                 reply.error = "This action requires local review. Use the Mac directly."
                 return reply
             }
@@ -581,6 +590,7 @@ public final class RemoteSessionHost {
                     reply.error = "Trust ended. Refresh and retry in Strict Mode."
                     return reply
                 }
+                if currentQuestion { break }
                 if request.operation == .input, request.attentionID == nil, session.attentionID == nil,
                    session.requiresMacReview != true, session.codexAction == nil,
                    session.activity != .blocked, session.isRunning {

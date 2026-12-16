@@ -68,6 +68,9 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
           node-version: '24'
+      - name: Install locked desktop test dependencies
+        working-directory: Windows
+        run: npm ci --ignore-scripts --no-audit
       - name: Test offline security boundaries without credentials
         working-directory: Windows
         run: node --test test/mobile-security.test.cjs test/updates.test.cjs

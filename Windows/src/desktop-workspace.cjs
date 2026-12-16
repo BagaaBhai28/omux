@@ -5,9 +5,18 @@ const { isDirectory, terminalSessions } = require('./terminal.cjs');
 
 function attachWorkspace({ ipcMain, dialog, window, userData, preview, phoneHost, updates, sessionRuntime }) {
   const owner = window.webContents;
+  // Observe output before the renderer can buffer it during text selection.
+  const output = {
+    isDestroyed: () => owner.isDestroyed(),
+    send(event, id, data) {
+      if (event === 'terminal:output') phone?.observeOutput(id, data);
+      if (event === 'terminal:exit') phone?.forgetTerminal(id);
+      owner.send(event, id, data);
+    }
+  };
   const terminals = sessionRuntime
-    ? require('./session-client.cjs').persistentSessions(owner,{userData,...sessionRuntime})
-    : terminalSessions(owner);
+    ? require('./session-client.cjs').persistentSessions(output,{userData,...sessionRuntime})
+    : terminalSessions(output);
   const file = path.join(userData, 'workspace-v1.json');
   let { workspace, recovery } = loadWorkspace(file);
   const phone = phoneHost?.({ window, dialog, userData, terminals, folder: id => terminals.directory(id) ?? workspace.folder ?? require('node:os').homedir() });
@@ -133,11 +142,14 @@ function attachWorkspace({ ipcMain, dialog, window, userData, preview, phoneHost
     'terminal:wsl-profiles': () => stopping ? [] : terminals.wslProfiles(),
     'terminal:start': request => {
       if (stopping) throw new Error('The workspace is closing.');
-      return terminals.start(request, checked(request?.folder));
+      return terminals.start(request, checked(request?.folder)).then(shell => {
+        if (shell?.history) phone?.observeOutput(request.id, shell.history);
+        return shell;
+      });
     },
     'terminal:write': (id, value) => terminals.write(id, value),
     'terminal:resize': (id, cols, rows) => terminals.resize(id, cols, rows),
-    'terminal:close': id => terminals.close(id)
+    'terminal:close': id => { phone?.forgetTerminal(id); terminals.close(id); }
   };
   for (const [channel, handler] of Object.entries(handlers)) {
     ipcMain.handle(channel, (event, ...args) => {

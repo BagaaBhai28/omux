@@ -119,7 +119,7 @@ function Get-RegisteredPreview([string]$InstallPath, [string]$Version) {
 
 function Uninstall-Preview([string]$InstallPath) {
     # Allow the host to release ConPTY after the last preview client exits.
-    $hostPath = Join-Path $InstallPath 'resources/omux-node.exe'
+    $hostPath = [IO.Path]::GetFullPath((Join-Path $InstallPath 'resources/omux-node.exe'))
     $deadline = [DateTime]::UtcNow.AddSeconds(8)
     while (Get-Process -Name 'omux-node' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $hostPath }) {
         if ([DateTime]::UtcNow -ge $deadline) { throw 'Terminal helper still active after explicit shutdown.' }
@@ -127,9 +127,15 @@ function Uninstall-Preview([string]$InstallPath) {
     }
     $uninstaller = Join-Path $InstallPath 'Uninstall Omux.exe'
     $uninstall = Start-Process -FilePath $uninstaller -ArgumentList '/S' -PassThru -Wait
-    if ($uninstall.ExitCode -ne 0 -or (Test-Path $shortcut) -or (Test-Path $registry) -or
-        (Test-Path -LiteralPath (Join-Path $InstallPath 'Omux.exe'))) {
-        throw 'Uninstall did not remove the installed app and its per-user entries.'
+    # NSIS can relaunch from a temporary copy. Wait for actual cleanup too.
+    $deadline = [DateTime]::UtcNow.AddSeconds(15)
+    do {
+        $remaining = @($shortcut, $registry, (Join-Path $InstallPath 'Omux.exe') | Where-Object { Test-Path -LiteralPath $_ })
+        if ($uninstall.ExitCode -ne 0 -or !$remaining.Count) { break }
+        Start-Sleep -Milliseconds 200
+    } while ([DateTime]::UtcNow -lt $deadline)
+    if ($uninstall.ExitCode -ne 0 -or $remaining.Count) {
+        throw "Uninstall failed (exit $($uninstall.ExitCode)). Remaining entries: $($remaining -join ', ')"
     }
 }
 

@@ -1144,7 +1144,8 @@
         }
         frames.push({id:pane.session,workspaceID:tab.id,workspaceName:names.get(tab.id),
           profile:model.profile,gitBranch:project(tab).branch || '',isRunning:true,lines,scrollback,
-          activity:Date.now() - pane.lastActivity < 15000 ? 'running' : 'idle'});
+          title:pane.title.textContent, columns:pane.terminal.cols, rows:pane.terminal.rows,
+          activity:Date.now() - pane.lastActivity < 15000 ? 'working' : 'idle'});
       }
     }
     api.phone('frames',frames).catch(report);

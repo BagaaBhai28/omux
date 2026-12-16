@@ -306,8 +306,16 @@ Section "Uninstall"
   ${UnStrCase} $1 $1 "L"
   ${UnStrStr} $2 $1 '"omux-node.exe"'
   StrCmp $2 "" 0 hostBusy
+  ; ConPTY or a scanner can briefly hold the image after the host exits.
+  StrCpy $2 40
+retryHost:
   System::Call 'kernel32::CreateFileW(w "$INSTDIR\resources\omux-node.exe", i 0x40000000, i 0, p 0, i 3, i 0, p 0) p.r1'
-  StrCmp $1 -1 hostBusy
+  StrCmp $1 -1 0 acquired
+  IntOp $2 $2 - 1
+  StrCmp $2 0 hostBusy
+  Sleep 200
+  Goto retryHost
+acquired:
   System::Call 'kernel32::CloseHandle(p r1)'
   Goto hostFree
 hostBusy:

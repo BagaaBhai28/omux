@@ -129,6 +129,9 @@ public final class MainActivity extends ComponentActivity {
     private Button send;
     private String pairingCode;
     private LinearLayout keys;
+    private Button queuedQuestions;
+    private volatile String unlockedGrant;
+    private android.os.CancellationSignal verifying;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -185,6 +188,9 @@ public final class MainActivity extends ComponentActivity {
     @Override
     protected void onStop() {
         active = false;
+        unlockedGrant = null;
+        if (verifying != null) verifying.cancel();
+        verifying = null;
         handler.removeCallbacks(refresh);
         handler.removeCallbacks(discover);
         super.onStop();
@@ -876,6 +882,8 @@ public final class MainActivity extends ComponentActivity {
         toolbar.setHorizontalScrollBarEnabled(false);
         keys = new LinearLayout(this);
         toolbar.addView(keys);
+        queuedQuestions = button("Queued questions", false, () -> submit("\u001b[1;2D", null));
+        keys.addView(queuedQuestions);
         key("Return", "\r");
         key("Ctrl-C", "\u0003");
         key("Esc", "\u001b");
@@ -946,6 +954,9 @@ public final class MainActivity extends ComponentActivity {
         else if (client != null && client.isViewOnly()) showInputStatus("View-only access");
         else if (requiresMac(terminal)) showInputStatus("This request requires your Mac.");
         boolean writable = running && client != null && !client.isViewOnly() && !requiresMac(terminal);
+        boolean question = terminal != null && "question".equals(terminal.codexAction());
+        queuedQuestions.setVisibility(question ? View.VISIBLE : View.GONE);
+        send.setText(question ? "Type" : "Send");
         send.setEnabled(writable && !sending);
         input.setEnabled(writable);
         for (int index = 0; index < keys.getChildCount(); index++) {
@@ -971,7 +982,41 @@ public final class MainActivity extends ComponentActivity {
 
     private void sendCommand() {
         TerminalDrafts.Draft draft = drafts.get(currentId);
-        if (draft != null) submit(draft.text + "\r", draft);
+        TerminalClient.Terminal terminal = selectedTerminal();
+        boolean question = terminal != null && "question".equals(terminal.codexAction());
+        if (draft != null) submit(question ? draft.text : draft.text + "\r", draft);
+    }
+
+    private void unlockQuestion(TerminalClient attempt, String grant) {
+        if (!active || verifying != null) return;
+        if (Build.VERSION.SDK_INT < 30) {
+            showInputStatus("End trust on the desktop to use Strict Mode.");
+            return;
+        }
+        android.os.CancellationSignal signal = new android.os.CancellationSignal();
+        verifying = signal;
+        new android.hardware.biometrics.BiometricPrompt.Builder(this)
+                .setTitle("Unlock trusted Codex question input")
+                .setAllowedAuthenticators(android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG)
+                .setNegativeButton("Cancel", getMainExecutor(), (dialog, which) -> {
+                    if (verifying == signal) verifying = null;
+                }).build().authenticate(signal, getMainExecutor(),
+                    new android.hardware.biometrics.BiometricPrompt.AuthenticationCallback() {
+                        @Override public void onAuthenticationSucceeded(
+                                android.hardware.biometrics.BiometricPrompt.AuthenticationResult result) {
+                            if (verifying != signal) return;
+                            verifying = null;
+                            if (active && client == attempt && input != null) {
+                                unlockedGrant = grant;
+                                showInputStatus("Unlocked. Tap again to send.");
+                            }
+                        }
+                        @Override public void onAuthenticationError(int code, CharSequence message) {
+                            if (verifying != signal) return;
+                            verifying = null;
+                            if (input != null) showInputStatus("Unlock failed. Retry or end trust on the desktop.");
+                        }
+                    });
     }
 
     private void submit(String value, TerminalDrafts.Draft draft) {
@@ -979,12 +1024,19 @@ public final class MainActivity extends ComponentActivity {
         TerminalClient.Terminal terminal = selectedTerminal();
         if (attempt == null || attempt.isViewOnly() || terminal == null || !terminal.running()
                 || requiresMac(terminal) || sending || input == null) return;
+        String attention = "question".equals(terminal.codexAction()) ? terminal.attention() : null;
+        String grant = attention != null ? terminal.grant() : null;
+        if (grant != null && !grant.equals(unlockedGrant)) {
+            unlockQuestion(attempt, grant);
+            return;
+        }
         sending = true;
         showInputStatus(null);
         updateTerminal(null);
         network.execute(() -> {
             try {
-                attempt.send(terminal.id(), value);
+                if (grant != null && !grant.equals(unlockedGrant)) throw new TerminalClient.Rejected("Session locked.");
+                attempt.send(terminal.id(), value, attention, grant);
                 runOnUiThread(() -> {
                     if (client != attempt) return;
                     sending = false;
