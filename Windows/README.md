@@ -41,6 +41,26 @@ Choose **Quit and keep sessions** in an installed build. The desktop and phone a
 
 Choose **End sessions and quit** to end the shells, or close an individual pane to stop its shell. End work before upgrading or restarting the operating system. Sessions do not survive a reboot or termination of the helper. Development runs without the bundled runtime use the earlier tray option.
 
+#### Verify that Bash survives an Omux restart on Linux
+
+1. In the installed Linux preview, open a new Bash pane for this check. Run the following and note the PID.
+
+   ```bash
+   omux_demo_pid=$$
+   printf 'Bash PID: %s\n' "$omux_demo_pid"
+   ```
+
+2. Close the Omux window. In **What should happen to running terminals?**, choose **Quit and keep sessions**.
+3. Reopen Omux under the same Linux account and Omux profile. Return to the same workspace and pane, then run the following.
+
+   ```bash
+   printf 'Bash PID: %s (before quit: %s)\n' "$$" "${omux_demo_pid:-unset}"
+   ```
+
+   Both numbers should match the PID from step 1. A fresh Bash shell shows `unset` for the saved value.
+
+4. Run `exit` in the test pane to end that shell. To end all running terminals, save your work, close Omux and choose **End sessions and quit**. Rebooting Linux also ends retained sessions.
+
 Run the process-level test on Windows or Linux with `node --test test/persistence.test.cjs` from this directory after installing dependencies. It uses a disposable workspace and an interactive Node job.
 
 
