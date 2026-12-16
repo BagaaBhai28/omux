@@ -393,6 +393,45 @@ private func screenContains(_ text: String, client: RemoteTerminalClient, sessio
 }
 
 @MainActor
+@Test func pendingTrustConfirmationsCannotReplaceOrRestartAnotherWindowGrant() async throws {
+    let host = RemoteSessionHost(hub: SessionHub())
+    host.accountPermitsAccess = { true }
+    let phone = RemoteTerminalClient()
+    defer { phone.disconnect(); host.stop() }
+
+    host.start()
+    host.issueInvitation(access: .init(readOnly: false))
+    for _ in 0..<60 where host.starting { try await Task.sleep(for: .milliseconds(30)) }
+    try await pair(phone, to: #require(host.pairing(for: "127.0.0.1")), on: host)
+    let device = try #require(host.devices.first)
+
+    let older = try #require(host.prepareTrust(device.id, minutes: 480))
+    let cancelled = try #require(host.prepareTrust(device.id, minutes: 60))
+    host.cancelTrust(cancelled)
+    #expect(!host.isPendingTrust(cancelled))
+    #expect(host.isPendingTrust(older))
+    host.confirmTrust(cancelled)
+    #expect(host.trustedUntil(device.id) == nil)
+
+    let newer = try #require(host.prepareTrust(device.id, minutes: 15))
+    host.confirmTrust(newer)
+    let expiry = try #require(host.trustedUntil(device.id))
+    #expect(expiry.timeIntervalSinceNow <= 15 * 60)
+    #expect(!host.isPendingTrust(older))
+    host.confirmTrust(older)
+    #expect(host.trustedUntil(device.id) == expiry)
+
+    host.endTrust(device.id)
+    host.confirmTrust(older)
+    host.confirmTrust(newer)
+    #expect(host.trustedUntil(device.id) == nil)
+
+    let fresh = try #require(host.prepareTrust(device.id, minutes: 15))
+    host.confirmTrust(fresh)
+    #expect(host.trustedUntil(device.id) != nil)
+}
+
+@MainActor
 @Test func lockingDisconnectsPhonesWithoutRevokingTheirPairing() async throws {
     let host = RemoteSessionHost(hub: SessionHub())
     let client = RemoteTerminalClient()

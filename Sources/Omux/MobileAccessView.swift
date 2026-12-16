@@ -36,7 +36,7 @@ struct MobileAccessView: View {
     }
 
     private struct TrustRequest {
-        let deviceID: UUID
+        let authorization: RemoteSessionHost.TrustRequest
         let duration: TrustDuration
     }
 
@@ -55,6 +55,11 @@ struct MobileAccessView: View {
     @ViewState private var currentWorkspaceOnly = true
     @ViewState private var readOnly = true
     @ViewState private var trustRequest: TrustRequest?
+
+    private var pendingTrustRequest: TrustRequest? {
+        guard let trustRequest, host.isPendingTrust(trustRequest.authorization) else { return nil }
+        return trustRequest
+    }
 
     private var address: String {
         if let approved = host.approvedAddress { return approved }
@@ -155,7 +160,9 @@ struct MobileAccessView: View {
                                         Menu("Start Trusted Session") {
                                             ForEach(TrustDuration.allCases, id: \.self) { duration in
                                                 Button(duration.title) {
-                                                    trustRequest = TrustRequest(deviceID: device.id, duration: duration)
+                                                    if let authorization = host.prepareTrust(device.id, minutes: duration.rawValue) {
+                                                        trustRequest = TrustRequest(authorization: authorization, duration: duration)
+                                                    }
                                                 }
                                             }
                                         }
@@ -233,13 +240,15 @@ struct MobileAccessView: View {
         .padding(22)
         .frame(width: 440)
         .alert("Start Trusted Session?", isPresented: Binding(
-            get: { trustRequest != nil },
+            get: { pendingTrustRequest != nil },
             set: { if !$0 { trustRequest = nil } }
-        ), presenting: trustRequest) { request in
+        ), presenting: pendingTrustRequest) { request in
             Button("Start for \(request.duration.title)") {
-                host.trust(request.deviceID, minutes: request.duration.rawValue)
+                host.confirmTrust(request.authorization)
             }
-            Button("Cancel", role: .cancel) {}
+            Button("Cancel", role: .cancel) {
+                host.cancelTrust(request.authorization)
+            }
         } message: { request in
             Text("For \(request.duration.title), this phone can run commands as you in all terminals without asking each time. Uploads and permission prompts still need approval.")
         }
@@ -250,6 +259,9 @@ struct MobileAccessView: View {
             }
         }
         .onChange(of: host.embeddedAddress) { _, _ in refreshAddresses() }
+        .onDisappear {
+            if let trustRequest { host.cancelTrust(trustRequest.authorization) }
+        }
         .onChange(of: pairing?.link, initial: true) { _, link in
             qr = link.flatMap(Self.makeQR)
             copied = false
