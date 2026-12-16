@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Network
 import Testing
@@ -100,6 +101,45 @@ import Testing
 
         try await fixture.send("exit", using: first, step: "End the disposable shell")
         _ = try await waitFor("Wait for the disposable shell to exit") { fixture.shell.isRunning ? nil : true }
+    }
+
+    @Test(arguments: [false, true])
+    func receiptAfterInterruptedReply(accepted: Bool) async throws {
+        let fixture = try MacTerminalConnectionFixture()
+        let key = P256.Signing.PrivateKey()
+        var dropResponse = false
+        let first = RemoteTerminalClient(deviceKey: key) { dropResponse }
+        let fresh = RemoteTerminalClient(deviceKey: key)
+        defer {
+            first.disconnect()
+            fresh.disconnect()
+            fixture.close()
+        }
+        let invitation = try await fixture.start()
+        let pairing = try await pair(first, to: invitation, on: fixture.host)
+        let prompt = try await fixture.startPrompt(using: first)
+        let receipt = UUID()
+        if accepted {
+            // The only outstanding request will be the reply below.
+            dropResponse = true
+        } else {
+            first.disconnect()
+        }
+        do {
+            try await first.reply(Data("one line\r".utf8), to: prompt.terminalID,
+                                  attention: prompt.attentionID, replyID: receipt)
+            Issue.record("The interrupted client observed a reply.")
+        } catch RemoteSessionError.disconnected {}
+        _ = try await waitFor("Release the interrupted connection") {
+            fixture.host.clientCount == 0 ? true : nil
+        }
+        try await fresh.connect(to: pairing)
+        for _ in 0..<2 {
+            let found = try await fresh.acceptedReply(to: prompt.terminalID, attention: prompt.attentionID, replyID: receipt)
+            #expect(found == accepted)
+        }
+        let lines = try await fixture.finishPrompt(using: fresh)
+        #expect(lines == (accepted ? ["one line"] : []))
     }
 
     @Test func pairedPromptPublishesAttentionAndRecordsOneReply() async throws {
