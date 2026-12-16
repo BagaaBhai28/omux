@@ -97,7 +97,8 @@ if(process.argv[2]==='client'){
       });
       const ready=once(worker,'message',{signal:AbortSignal.timeout(5000)});
       worker.send(key);
-      assert.deepEqual(await ready,['ready']);
+      const [message]=await ready;
+      assert.equal(message,'ready');
 
       const host=persistentSessions({isDestroyed:()=>false,send(){}},{
         node:process.execPath,userData:dir,safeStorage:{
