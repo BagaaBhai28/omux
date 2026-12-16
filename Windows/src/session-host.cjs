@@ -4,6 +4,7 @@ const net = require('node:net');
 const crypto = require('node:crypto');
 const {createInterface} = require('node:readline');
 const {terminalSessions} = require('./terminal.cjs');
+const {terminalHistory} = require('./terminal-replay.js');
 
 const nonce = () => crypto.randomBytes(32).toString('hex');
 function endpoint(secret, platform=process.platform) {
@@ -43,7 +44,7 @@ function serve(secret) {
       const pane=panes.get(id);
       if(!pane)return;
       if(event==='terminal:output'){
-        pane.history=(pane.history+data).slice(-262144);
+        pane.history.append(data);
       }else{
         panes.delete(id);
         checkIdle();
@@ -66,10 +67,11 @@ function serve(secret) {
             await pane.started;
             if(!terminals.running(id))throw Error('The saved shell exited. Restart the pane.');
             pane.client=socket;
-            terminals.resize(id,request.cols,request.rows);
-            return done({...pane.shell,history:pane.history,resumed:true});
+            const snapshot=pane.history.snapshot();
+            if(terminals.resize(id,request.cols,request.rows))pane.history.resize(request.cols,request.rows);
+            return done({...pane.shell,...snapshot,resumed:true});
           }
-          pane={folder,profile:request.profile,client:socket,history:''};
+          pane={folder,profile:request.profile,client:socket,history:terminalHistory(request.cols,request.rows)};
           panes.set(id,pane);
           try {
             pane.started=terminals.start({...request,id},folder);
@@ -83,7 +85,11 @@ function serve(secret) {
           }
         }
         case 'write': if(panes.get(id)?.client===socket)terminals.write(id,msg.data);return;
-        case 'resize': if(panes.get(id)?.client===socket)terminals.resize(id,msg.cols,msg.rows);return;
+        case 'resize': {
+          const pane=panes.get(id);
+          if(pane?.client===socket && terminals.resize(id,msg.cols,msg.rows))pane.history.resize(msg.cols,msg.rows);
+          return;
+        }
         case 'close': panes.delete(id);terminals.close(id);return;
         case 'shutdown': {
           // A full quit is distinct from resetting the panes for another folder.

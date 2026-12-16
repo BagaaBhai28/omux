@@ -573,7 +573,7 @@
   }
 
   function fitPane(pane) {
-    if (!pane.element.isConnected || !pane.view.clientWidth || !pane.view.clientHeight) return;
+    if (pane.starting || !pane.element.isConnected || !pane.view.clientWidth || !pane.view.clientHeight) return;
     pane.fit.fit();
     const cols = Math.min(500, pane.terminal.cols);
     const rows = Math.min(300, pane.terminal.rows);
@@ -600,22 +600,41 @@
     pane.session = id;
     pane.cols = Math.min(500, pane.terminal.cols);
     pane.rows = Math.min(300, pane.terminal.rows);
+    const target = { cols: pane.cols, rows: pane.rows };
+    const startup = { output: [], exitCode: null };
+    pane.starting = startup;
     sessions.set(id, pane);
+    const isCurrent = () => sessions.get(id) === pane && pane.starting === startup;
     paneStatus(pane, 'starting', 'Starting…');
     pane.terminal.options.disableStdin = true;
     try {
-      const shell = await api.terminal.start({ id, folder: tab.folder, profile: pane.model.profile, cols: pane.cols, rows: pane.rows });
-      if (!shell || pane.session !== id) return;
+      const shell = await api.terminal.start({ id, folder: tab.folder, profile: pane.model.profile, ...target });
+      if (!isCurrent()) return;
+      if (!shell) throw Error('Terminal closed.');
       if (shell.history) {
         pane.replaying = true;
-        pane.terminal.write(shell.history,()=>{pane.replaying=false;});
+        await terminalReplay.restore(pane.terminal, shell, target, isCurrent);
+        if (!isCurrent()) return;
+        pane.replaying = false;
       }
+      pane.terminal.options.disableStdin = false;
+      // Live output may arrive before the start reply or while xterm parses history.
+      // Parse it at the requested PTY size before fitting to any newer layout.
+      while (isCurrent() && startup.output.length) {
+        const data = startup.output.splice(0).join('');
+        await new Promise(resolve => pane.terminal.write(data, resolve));
+      }
+      if (!isCurrent()) return;
+      pane.starting = null;
       pane.title.textContent = shell.name;
       pane.title.title = shell.name;
-      pane.terminal.options.disableStdin = false;
+      if (startup.exitCode !== null) return terminalExited(pane, id, startup.exitCode);
       paneStatus(pane, 'running', shell.notice);
+      fitPane(pane);
     } catch (error) {
-      if (pane.session !== id) return;
+      if (!isCurrent()) return;
+      pane.starting = null;
+      pane.replaying = false;
       sessions.delete(id);
       pane.session = null;
       paneStatus(pane, 'error', error.message.replace(/^.*?Error: /, ''));
@@ -626,14 +645,19 @@
     const pane = sessions.get(id);
     if (!pane) return;
     pane.lastActivity = Date.now();
-    pane.feed(data);
+    if (pane.starting) pane.starting.output.push(data);
+    else pane.feed(data);
   });
-  api.terminal.onExit((id, code) => {
-    const pane = sessions.get(id);
-    if (!pane) return;
+  function terminalExited(pane, id, code) {
     sessions.delete(id);
     pane.session = null;
     paneStatus(pane, 'exited', `Shell exited (${code})`);
+  }
+  api.terminal.onExit((id, code) => {
+    const pane = sessions.get(id);
+    if (!pane) return;
+    if (pane.starting) pane.starting.exitCode = code;
+    else terminalExited(pane, id, code);
   });
 
   function markSelected() {

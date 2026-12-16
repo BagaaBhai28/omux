@@ -19,7 +19,7 @@ async function client(mode,dir,id){
     isEncryptionAvailable:()=>true, encryptString:s=>Buffer.from(s),decryptString:b=>b.toString()
   }});
   const ids=await host.list();
-  const request={id,profile,cols:100,rows:32};
+  const request={id,profile,cols:mode==='first'?100:70,rows:32};
   try{
     if(mode==='first')assert.deepEqual(ids,[]);
     else assert.deepEqual(ids,[id]);
@@ -32,6 +32,7 @@ async function client(mode,dir,id){
     }else{
       assert.ok(shell.resumed);
       assert.match(shell.history,/BACKGROUND_TICK/);
+      assert.deepEqual(shell.historySizes,[{offset:0,cols:100,rows:32}]);
       host.resize(id,110,40);
       host.write(id,'finish\r');
       await delay(400);
