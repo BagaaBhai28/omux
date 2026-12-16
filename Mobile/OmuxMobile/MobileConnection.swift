@@ -20,6 +20,7 @@ final class MobileConnection {
     private(set) var connectionError: String?
     private(set) var inputError: String?
     private(set) var remembersMac: Bool
+    private var drafts = TerminalDrafts()
 
     @ObservationIgnored private let client = RemoteTerminalClient()
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
@@ -92,6 +93,26 @@ final class MobileConnection {
         inputError = nil
     }
 
+    func draft(for id: UUID) -> String {
+        drafts.draft(for: id)?.text ?? ""
+    }
+
+    func updateDraft(_ text: String, for id: UUID) {
+        guard state == .connected else { return }
+        drafts.update(text, for: id)
+    }
+
+    func submitDraft(to id: UUID) {
+        guard let submitted = drafts.draft(for: id) else { return }
+        let attempt = generation
+        Task { [weak self] in
+            guard let self, generation == attempt,
+                  await send(Data((submitted.text + "\r").utf8), to: id),
+                  generation == attempt else { return }
+            drafts.confirm(submitted, for: id)
+        }
+    }
+
     func send(_ bytes: Data, to id: UUID) async -> Bool {
         guard state == .connected, !isViewOnly, !sending,
               terminals.contains(where: { $0.id == id && $0.isRunning }) else { return false }
@@ -149,6 +170,7 @@ final class MobileConnection {
         client.disconnect()
         select(nil)
         terminals = []
+        drafts.clear()
         sending = false
         inputRequest = nil
         confirmationCode = nil
