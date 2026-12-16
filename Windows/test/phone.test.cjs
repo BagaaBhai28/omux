@@ -172,7 +172,7 @@ test('paired phone opens only the current Codex question during trusted access',
   const desktop=phoneHost({
     userData:dir, folder:()=>dir, terminals:{running:id=>id==='pane',write:(_,text)=>writes.push(text)},
     window:{isFocused:()=>true,isDestroyed:()=>false,isMinimized:()=>false,isVisible:()=>true,flashFrame(){}},
-    dialog:{showMessageBox:async(_,opts)=>({response:opts.message.startsWith('Does your phone')?1:0}),
+    dialog:{showMessageBox:async(_,opts)=>({response:opts.message.startsWith('Does your phone') || opts.detail.includes('Action attachmentStart') ? 1 : 0}),
       showMessageBoxSync:()=>1}
   },{app:{},powerMonitor:new (require('node:events').EventEmitter)(),
     safeStorage:{decryptString:b=>b.toString(),isEncryptionAvailable:()=>true}},
@@ -193,8 +193,11 @@ test('paired phone opens only the current Codex question during trusted access',
   t.after(()=>device.destroy());
   await send(device,'authenticate',crypto.sign('sha256',exporter(device,'device-proof',32),privateKey));
   await desktop.action('frames',[{id:'pane',workspaceID:'workspace',isRunning:true,lines:[]}]);
-  const status=value=>desktop.action('codex',{id:'pane',kind:'status',value});
-  await status('state=blocked:app=codex:kind=question');
+  const status=async value=>{
+    await desktop.observeOutput('pane','\x1b]7501;'+value+'\x07');
+  };
+  await desktop.observeOutput('pane','\x1b]7501;state=working:app=codex\x07');
+  await desktop.observeOutput('pane','\x1b]0;[!] Action Required | Codex\x07');
   const attentionID=(await send(device,'list')).sessions[0].attentionID;
   assert.ok(attentionID);
   const input=async (text,trustedSession)=>{
@@ -207,9 +210,22 @@ test('paired phone opens only the current Codex question during trusted access',
   await desktop.action('trust',15);
   const grant=(await send(device,'list')).trustedSession;
   for(const key of [open,'\x1b[B','\r']) assert.ok((await input(key,grant)).accepted);
+  assert.ok((await input('Green',grant.toUpperCase())).accepted);
+  const upload=async operation=>{
+    device.write(JSON.stringify({id:'3',operation,sessionID:'pane',attachmentName:'a.txt',uploadFolder:''})+'\n');
+    return JSON.parse((await once(device,'data'))[0]);
+  };
+  const staged=()=>fs.readdirSync(dir).filter(name=>name.startsWith('.omux-'));
+  assert.equal((await upload('attachmentStart')).error,undefined);
+  assert.equal(staged().length,1);
+  // No renderer flush or selection release occurs before this request.
+  const changed=status('state=blocked:app=codex:kind=permission');
+  assert.ok((await input(open,grant)).error);
+  await changed;
+  assert.equal((await upload('attachmentCancel')).error,undefined);
+  assert.equal(staged().length,0);
+  assert.ok((await input('\r',grant)).error);
   await status('state=clear');
   assert.ok((await input(open,grant)).error);
-  await status('state=blocked:app=codex:kind=permission');
-  assert.ok((await input('\r',grant)).error);
-  assert.deepEqual(writes,[open,'\x1b[B','\r']);
+  assert.deepEqual(writes,[open,'\x1b[B','\r','Green']);
 });

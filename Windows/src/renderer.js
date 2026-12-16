@@ -18,6 +18,7 @@
   function shellName(profile) {
     if (api.platform === 'linux') return profile === 'bash' ? 'Bash' : 'System shell';
     if (profile.startsWith('wsl:')) return 'WSL — ' + profile.slice(4);
+    if (profile === 'windows-powershell') return 'Windows PowerShell';
     return profile === 'cmd' ? 'Command Prompt' : 'PowerShell';
   }
   const newPane = profile => ({ id: crypto.randomUUID(), profile });
@@ -537,7 +538,7 @@
         const mode = 'claude --teammate-mode in-process';
         const flag = 'CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS';
         const profile = pane?.model.profile;
-        const command = profile === 'powershell' ? 'cmd.exe /d /c "set '+flag+'=1&& '+mode+'"' :
+        const command = (profile === 'powershell' || profile === 'windows-powershell') ? 'cmd.exe /d /c "set '+flag+'=1&& '+mode+'"' :
           profile === 'cmd' ? 'cmd /d /c "set '+flag+'=1&& '+mode+'"' : 'env '+flag+'=1 '+mode;
         commands.unshift({name:'Claude Code Teams',command});
         if (!search.isConnected || !palette.open || !session) return;
@@ -591,6 +592,7 @@
     pane.status.title = message;
     pane.status.classList.toggle('error', state === 'error');
     pane.retry.hidden = state !== 'error' && state !== 'exited';
+    pane.usePowerShell.hidden = state !== 'error' || !pane.model.profile.startsWith('wsl:');
   }
 
   async function startPane(pane, tab=activeTab()) {
@@ -598,7 +600,6 @@
     fitPane(pane);
     const id = pane.model.id;
     pane.session = id;
-    pane.codex('reset');
     pane.cols = Math.min(500, pane.terminal.cols);
     pane.rows = Math.min(300, pane.terminal.rows);
     sessions.set(id, pane);
@@ -633,7 +634,6 @@
     const pane = sessions.get(id);
     if (!pane) return;
     sessions.delete(id);
-    pane.codex('reset');
     pane.session = null;
     paneStatus(pane, 'exited', `Shell exited (${code})`);
   });
@@ -673,14 +673,6 @@
     const fit = new window.FitAddon.FitAddon();
     terminal.loadAddon(fit);
     const pane = { element, view, title, status: paneMessage, terminal, fit, model, session: null };
-    pane.codex = (kind, value) => {
-      if (pane.session) api.phone('codex', {id:pane.session, kind, value}).catch(report);
-    };
-    terminal.parser.registerOscHandler(7501, data => {
-      if (data.length <= 120) pane.codex('status', data);
-      return true;
-    });
-    terminal.onTitleChange(title => pane.codex('title', title.slice(0,120)));
     let selecting = false;
     let snapshot = '';
     let queued = [];
@@ -730,7 +722,19 @@
     close.setAttribute('aria-label', `Close ${shellName(model.profile)} pane`);
     close.setAttribute('aria-keyshortcuts', 'Control+Shift+W');
     close.title = 'Close active pane (Ctrl+Shift+W)';
-    header.append(title, paneMessage, pane.retry, close);
+    pane.usePowerShell = button('Use PowerShell', () => {
+      if (pane.usePowerShell.hidden) return;
+      model.profile = 'powershell';
+      element.dataset.profile = model.profile;
+      title.textContent = shellName(model.profile);
+      title.title = title.textContent;
+      close.setAttribute('aria-label', 'Close PowerShell pane');
+      save();
+      startPane(pane);
+      terminal.focus();
+    });
+    pane.usePowerShell.hidden = true;
+    header.append(title, paneMessage, pane.retry, pane.usePowerShell, close);
     element.append(header, view);
     element.addEventListener('focusin', () => selectPane(model.id));
     element.addEventListener('pointerdown', () => selectPane(model.id));
@@ -767,7 +771,6 @@
     const pane = panes.get(model.id);
     if (!pane) return;
     if (pane.session) {
-      pane.codex('reset');
       sessions.delete(pane.session);
       api.terminal.close(pane.session).catch(report);
     }
@@ -799,16 +802,23 @@
       tree.ratio = Math.min(0.85, Math.max(0.15, ratio));
       fitSplit();
     };
+    const pointerPosition = event => across ? event.clientX : event.clientY;
+    const startEdge = bounds => across ? bounds.left : bounds.top;
+    const axisSize = bounds => across ? bounds.width : bounds.height;
+    let grabOffset = 0;
     fitSplit();
     divider.addEventListener('pointerdown', event => {
-      if (event.button !== 0) return;
+      if (event.button !== 0 || !event.isPrimary) return;
+      grabOffset = pointerPosition(event) - startEdge(divider.getBoundingClientRect());
       divider.setPointerCapture(event.pointerId);
       event.preventDefault();
     });
     divider.addEventListener('pointermove', event => {
       if (!divider.hasPointerCapture(event.pointerId)) return;
       const bounds = split.getBoundingClientRect();
-      changeRatio(across ? (event.clientX - bounds.left) / bounds.width : (event.clientY - bounds.top) / bounds.height);
+      const paneSpace = axisSize(bounds) - axisSize(divider.getBoundingClientRect());
+      if (paneSpace <= 0) return;
+      changeRatio((pointerPosition(event) - startEdge(bounds) - grabOffset) / paneSpace);
     });
     divider.addEventListener('lostpointercapture', () => {
       save();
@@ -864,15 +874,24 @@
   }
 
   function removePane(tab, id) {
+    let adjacentPane;
     function remove(tree) {
       if (tree.id) return tree.id === id ? null : tree;
       const first = remove(tree.first);
       const second = remove(tree.second);
-      return first && second ? { ...tree, first, second } : first ?? second;
+      if (!first) {
+        adjacentPane = leaves(second)[0];
+        return second;
+      }
+      if (!second) {
+        adjacentPane = leaves(first).at(-1);
+        return first;
+      }
+      return { ...tree, first, second };
     }
     disposePane({ id });
     tab.tree = remove(tab.tree);
-    if (tab.active === id) tab.active = leaves(tab.tree)[0].id;
+    if (tab.active === id) tab.active = adjacentPane.id;
     render();
     save();
   }
@@ -1057,7 +1076,7 @@
       for (const pane of panes.values()) disposePane(pane.model);
       alerts.length = back.length = forward.length = 0;
       workspace = next;
-      workspace.tabs[0].order = 0;
+      workspace.tabs[0].order ??= 0;
       projects.clear();
       delete byId('folder').dataset.folder;
       recoveryNotice.hidden = true;
@@ -1125,7 +1144,8 @@
         }
         frames.push({id:pane.session,workspaceID:tab.id,workspaceName:names.get(tab.id),
           profile:model.profile,gitBranch:project(tab).branch || '',isRunning:true,lines,scrollback,
-          activity:Date.now() - pane.lastActivity < 15000 ? 'running' : 'idle'});
+          title:pane.title.textContent, columns:pane.terminal.cols, rows:pane.terminal.rows,
+          activity:Date.now() - pane.lastActivity < 15000 ? 'working' : 'idle'});
       }
     }
     api.phone('frames',frames).catch(report);

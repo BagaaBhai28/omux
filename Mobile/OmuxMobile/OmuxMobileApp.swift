@@ -459,6 +459,9 @@ private struct TerminalDetail: View {
             }
             ScrollView(.horizontal) {
                 HStack {
+                    if terminal?.codexAction == .question {
+                        terminalKey("Queued questions", "\u{1B}[1;2D")
+                    }
                     terminalKey("Return", "\r")
                     terminalKey("Ctrl-C", "\u{03}")
                     terminalKey("Esc", "\u{1B}")
@@ -503,8 +506,9 @@ private struct TerminalDetail: View {
     private func sendInput() {
         guard canSend, !input.isEmpty else { return }
         let submitted = input
+        let value = terminal?.codexAction == .question ? submitted : submitted + "\r"
         Task {
-            if await connection.send(Data((submitted + "\r").utf8), to: terminalID), input == submitted {
+            if await connection.send(Data(value.utf8), to: terminalID), input == submitted {
                 input = ""
             }
         }

@@ -2,6 +2,7 @@ import Foundation
 import Observation
 import OmuxSessions
 import Security
+import LocalAuthentication
 
 @MainActor @Observable
 final class MobileConnection {
@@ -25,6 +26,7 @@ final class MobileConnection {
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
     @ObservationIgnored private var generation = UUID()
     @ObservationIgnored private var selected: UUID?
+    @ObservationIgnored private var unlockedGrant: UUID?
     @ObservationIgnored private var inputRequest: UUID?
 
     init() {
@@ -94,7 +96,9 @@ final class MobileConnection {
 
     func send(_ bytes: Data, to id: UUID) async -> Bool {
         guard state == .connected, !isViewOnly, !sending,
-              terminals.contains(where: { $0.id == id && $0.isRunning }) else { return false }
+              let terminal = terminals.first(where: { $0.id == id && $0.isRunning }) else { return false }
+        let attention = terminal.codexAction == .question ? terminal.attentionID : nil
+        let grant = attention == nil ? nil : client.trustedSession
 
         let request = UUID()
         inputRequest = request
@@ -107,11 +111,21 @@ final class MobileConnection {
             }
         }
         do {
-            try await client.send(bytes, to: id)
+            if let grant, unlockedGrant != grant {
+                guard try await LAContext().evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics,
+                          localizedReason: "Unlock trusted Codex question input"),
+                      inputRequest == request, selected == id, client.trustedSession == grant else { return false }
+                unlockedGrant = grant
+                inputError = "Unlocked. Tap again to send."
+                return false
+            }
+            try await client.send(bytes, to: id, attention: attention, grant: grant)
             return true
         } catch {
             if inputRequest == request, selected == id {
-                if case RemoteSessionError.rejected(let reason) = error {
+                if error is LAError {
+                    inputError = "Biometric unlock failed. Retry or end trust on the desktop."
+                } else if case RemoteSessionError.rejected(let reason) = error {
                     inputError = reason
                 } else {
                     inputError = "Delivery could not be confirmed. Check the terminal before retrying."
@@ -143,6 +157,7 @@ final class MobileConnection {
     }
 
     private func reset(error: String?) {
+        unlockedGrant = nil
         generation = UUID()
         refreshTask?.cancel()
         refreshTask = nil

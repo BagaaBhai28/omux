@@ -27,11 +27,13 @@ async function uninstallEntries(directory, relative = '') {
   for (const entry of entries) {
     if (!/^[a-zA-Z0-9_. -]+$/.test(entry.name)) throw new Error(`Unsupported package filename: ${entry.name}`);
     const name = `${relative}\\${entry.name}`;
+    const target = '${ROOT}' + name;
     if (entry.isDirectory()) {
-      instructions.push(...await uninstallEntries(path.join(directory, entry.name), name));
-      instructions.push(`RMDir "$INSTDIR${name}"`);
+      instructions.push(`!insertmacro IfOmuxDirectory "${target}"`,
+        ...await uninstallEntries(path.join(directory, entry.name), name),
+        `RMDir "${target}"`, '${EndIf}');
     } else if (entry.isFile()) {
-      instructions.push(`Delete "$INSTDIR${name}"`);
+      instructions.push(`Delete "${target}"`);
     } else {
       throw new Error(`Unexpected package entry: ${entry.name}`);
     }
@@ -102,7 +104,14 @@ async function packageWindows() {
       return;
     }
     const manifest = path.join(scratch, 'uninstall.nsh');
-    await fs.writeFile(manifest, (await uninstallEntries(payload)).join('\n') + '\n');
+    await fs.writeFile(manifest, [
+      '!macro RemoveOmuxPayload ROOT',
+      '!insertmacro IfOmuxDirectory "${ROOT}"',
+      ...await uninstallEntries(payload),
+      '${EndIf}',
+      '!macroend',
+      ''
+    ].join('\n'));
     const output = path.join(scratch, filename);
     const result = spawnSync(process.env.MAKENSIS || 'makensis', [
       ...nsisArguments({ payload, manifest, output, version }), path.join(root, 'installer/omux.nsi')

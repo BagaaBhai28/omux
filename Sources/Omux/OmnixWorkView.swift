@@ -118,7 +118,7 @@ private struct OmnixWorkList: View {
             }
             MobileReviewShare(model: model, workspace: workspace.id, kind: section.rawValue, content: matches.map {
                 [section.link($0.id).absoluteString, $0.title, detail($0)]
-            })
+            }, showsCaptureTime: true)
         }
         .onChange(of: selection) { _, _ in query = ""; reload() }
         .onChange(of: section) { _, _ in mine = false; query = ""; reload() }

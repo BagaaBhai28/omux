@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Network
 import Testing
@@ -6,6 +7,48 @@ import Testing
 
 @MainActor
 @Suite struct MacTerminalConnectionTests {
+    @Test func snapshotShowsCommandOutputOnlyInTheTargetTerminal() async throws {
+        let hub = SessionHub()
+        let target = try MacTerminalConnectionFixture(hub: hub)
+        defer { target.close() }
+        let other = try MacTerminalConnectionFixture(hub: hub)
+        defer { other.close() }
+        let client = RemoteTerminalClient()
+        defer { client.disconnect() }
+
+        let invitation = try await target.start()
+        _ = try await pair(client, to: invitation, on: target.host)
+        let sessions = try await runStep("List both disposable terminals") { try await client.sessions() }
+        try #require(sessions.count == 2 && Set(sessions.map(\.id)) == [target.shell.id, other.shell.id])
+
+        let marker = "OMUX_SNAPSHOT_\(UUID().uuidString)"
+        let targetStart = try await target.snapshot(from: client, step: "Read the target terminal's initial snapshot") {
+            $0.hasPrefix("OMUX_READY:")
+        }
+        let otherStart = try await other.snapshot(from: client, step: "Read the other terminal's initial snapshot") {
+            $0.hasPrefix("OMUX_READY:")
+        }
+        try #require(!targetStart.contains(marker) && !otherStart.contains(marker))
+
+        let command = "omux_count=$((omux_count + 1)); printf '\\n%s\\n' '\(marker)'"
+        let checkpoint = #"printf '\nOMUX_SNAPSHOT_COUNT:%s\n' "$omux_count""#
+        try await target.send(command, using: client, step: "Send the marker command to the target terminal")
+        // Queue a checkpoint behind the marker command so snapshots account for all preceding input.
+        try await target.send(checkpoint, using: client, step: "Queue the target terminal's checkpoint")
+        let targetResult = try await target.snapshot(from: client, step: "Read the target terminal's command result") {
+            $0.hasPrefix("OMUX_SNAPSHOT_COUNT:")
+        }
+        #expect(targetResult.filter { $0 == marker } == [marker])
+        #expect(targetResult.contains("OMUX_SNAPSHOT_COUNT:1"))
+
+        try await other.send(checkpoint, using: client, step: "Queue the other terminal's checkpoint")
+        let otherResult = try await other.snapshot(from: client, step: "Check the other terminal for misrouted input") {
+            $0.hasPrefix("OMUX_SNAPSHOT_COUNT:")
+        }
+        #expect(!otherResult.contains(marker))
+        #expect(otherResult.contains("OMUX_SNAPSHOT_COUNT:0"))
+    }
+
     @Test func mobileScreenIncludesHistoryWhenRequested() async throws {
         let fixture = try MacTerminalConnectionFixture()
         let client = RemoteTerminalClient()
@@ -102,6 +145,42 @@ import Testing
         _ = try await waitFor("Wait for the disposable shell to exit") { fixture.shell.isRunning ? nil : true }
     }
 
+    @Test func pairedClientListsAndClosesDisposableShell() async throws {
+        let fixture = try MacTerminalConnectionFixture()
+        let client = RemoteTerminalClient()
+        let pid: pid_t
+        do {
+            defer {
+                client.disconnect()
+                fixture.close()
+            }
+
+            let invitation = try await fixture.start()
+            _ = try await runStep("Pair the local terminal client") {
+                try await pair(client, to: invitation, on: fixture.host)
+            }
+            let terminal = try await fixture.listShell(using: client, step: "Find the disposable shell in the terminal list")
+            #expect(fixture.host.clientCount == 1)
+            #expect(terminal.id == fixture.shell.id)
+            #expect(terminal.workspaceID == fixture.workspaceID)
+            #expect(terminal.title == fixture.shell.title)
+            let reportedDirectory = URL(fileURLWithPath: terminal.directory).resolvingSymlinksInPath().path
+            #expect(reportedDirectory == fixture.directory.resolvingSymlinksInPath().path)
+            #expect(terminal.isRunning && terminal.columns > 0 && terminal.rows > 0)
+            pid = try #require(fixture.shell.processID, "The running shell must have a process ID.")
+            #expect(Darwin.kill(pid, 0) == 0)
+        }
+
+        #expect(!fixture.host.enabled && fixture.host.clientCount == 0)
+        #expect(!FileManager.default.fileExists(atPath: fixture.directory.path))
+        await #expect(throws: RemoteSessionError.self, "Cleanup should disconnect the local client.") {
+            try await client.sessions()
+        }
+        _ = try await waitFor("Verify that fixture cleanup stopped the shell process") {
+            Darwin.kill(pid, 0) == -1 && errno == ESRCH ? true : nil
+        }
+    }
+
     @Test func pairedPromptPublishesAttentionAndRecordsOneReply() async throws {
         let fixture = try MacTerminalConnectionFixture()
         let client = RemoteTerminalClient()
@@ -126,6 +205,82 @@ import Testing
         let terminal = try await fixture.listShell(using: client, step: "Check that the answered prompt is no longer advertised")
         #expect(terminal.attentionID == nil)
     }
+
+    enum ReplyInterruption: String, CaseIterable, Sendable {
+        case beforeSend, afterAcceptance
+    }
+
+    @Test(arguments: ReplyInterruption.allCases)
+    func interruptedReplyReceiptMatchesShellWrites(_ interruption: ReplyInterruption) async throws {
+        let fixture = try MacTerminalConnectionFixture()
+        let first = RemoteTerminalClient()
+        let fresh = RemoteTerminalClient()
+        defer {
+            first.disconnect()
+            fresh.disconnect()
+            fixture.close()
+        }
+
+        let invitation = try await fixture.start()
+        _ = try await pair(first, to: invitation, on: fixture.host)
+        let prompt = try await fixture.startPrompt(using: first)
+        let request = UUID()
+        let replyText = "interrupted fixture reply"
+        let expectedReplies = interruption == .afterAcceptance ? [replyText] : []
+
+        let originalSubmit = fixture.shell.view.onSubmit
+        defer { fixture.shell.view.onSubmit = originalSubmit }
+        var disconnectedAtWrite = false
+        if interruption == .afterAcceptance {
+            fixture.shell.view.onSubmit = {
+                originalSubmit?()
+                disconnectedAtWrite = true
+                // The hub has recorded the receipt and entered the shell write. The host still owes the acknowledgement.
+                first.disconnect()
+            }
+        }
+
+        let attempt = Task {
+            try await first.reply(Data((replyText + "\r").utf8), to: prompt.terminalID,
+                                  attention: prompt.attentionID, replyID: request)
+        }
+        if interruption == .beforeSend {
+            // Close before yielding to the queued main-actor reply task.
+            first.disconnect()
+        }
+        try await runStep("Submit the interrupted reply") {
+            do {
+                try await attempt.value
+                throw HarnessFailure(detail: "The interrupted client observed a reply acknowledgement.")
+            } catch RemoteSessionError.disconnected {
+                // The receipt lookup below determines whether delivery occurred.
+            }
+        }
+        fixture.shell.view.onSubmit = originalSubmit
+        try #require(disconnectedAtWrite == (interruption == .afterAcceptance))
+
+        _ = try await waitFor("Wait for the interrupted connection to close") {
+            fixture.host.clientCount == 0 ? true : nil
+        }
+        try #require(fixture.host.enabled && fixture.host.error == nil && fixture.shell.isRunning,
+                     "The interrupted connection must leave the original host and shell running.")
+        let freshInvitation = try await fixture.start()
+        _ = try await pair(fresh, to: freshInvitation, on: fixture.host)
+        let terminal = try await fixture.listShell(using: fresh, step: "Find the original shell on the fresh connection")
+        try #require(terminal.id == prompt.terminalID && terminal.isRunning)
+
+        let beforeLookup = try await waitFor("Read the transcript before checking the receipt") {
+            let replies = try fixture.promptReplies()
+            return replies.count >= expectedReplies.count ? replies : nil
+        }
+        try #require(beforeLookup == expectedReplies)
+        let accepted = try await runStep("Check the original receipt from the fresh client") {
+            try await fresh.acceptedReply(to: prompt.terminalID, attention: prompt.attentionID, replyID: request)
+        }
+        #expect(accepted == (interruption == .afterAcceptance))
+        let afterLookup = try await fixture.finishPrompt(using: fresh)
+        #expect(afterLookup == beforeLookup, "Checking the receipt must not write input to the shell.")
+    }
 }
 
 @MainActor
@@ -140,11 +295,10 @@ struct MacTerminalConnectionFixture {
     let host: RemoteSessionHost
     let shell: TerminalSession
 
-    init() throws {
+    init(hub: SessionHub = SessionHub()) throws {
         directory = FileManager.default.temporaryDirectory
             .appending(path: "omux-terminal-\(UUID())", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
-        let hub = SessionHub()
         host = RemoteSessionHost(hub: hub)
         host.approveMobileWrite = { _ in true } // Simulate confirmation for the disposable shell.
         // An interactive POSIX shell with a clean startup and no echoed input.
@@ -197,6 +351,10 @@ struct MacTerminalConnectionFixture {
         // Queue a boundary after the replies so the transcript includes all preceding input.
         try await send("OMUX_PROMPT_END", using: client, step: "End the disposable prompt reader")
         _ = try await snapshot(from: client, step: "Wait for the reply transcript") { $0 == "OMUX_PROMPT_FINISHED" }
+        return try promptReplies()
+    }
+
+    func promptReplies() throws -> [String] {
         let transcript = try String(contentsOf: directory.appending(path: "omux-prompt-replies"), encoding: .utf8)
         return transcript.split(separator: "\n", omittingEmptySubsequences: false).dropLast().map(String.init)
     }
@@ -212,7 +370,15 @@ struct MacTerminalConnectionFixture {
 
     func close() {
         host.stop()
+        let pid = shell.processID
         shell.close()
+        // SwiftTerm cancels its process monitor on close, so the fixture reaps its own child.
+        if let pid, Darwin.waitpid(pid, nil, WNOHANG) == 0 {
+            Darwin.kill(pid, SIGKILL)
+            DispatchQueue.global().async {
+                while Darwin.waitpid(pid, nil, 0) == -1, errno == EINTR { }
+            }
+        }
         do { try FileManager.default.removeItem(at: directory) }
         catch { Issue.record("Could not remove the disposable terminal directory: \(error.localizedDescription)") }
     }

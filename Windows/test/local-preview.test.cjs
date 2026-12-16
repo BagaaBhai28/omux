@@ -36,6 +36,20 @@ test('submitted loopback shorthand defaults to HTTP and retains the port and URL
   }
 });
 
+test('a bare decimal port opens an HTTP address on localhost', () => {
+  for (const [input, expected] of [
+    ['3000', 'http://localhost:3000/'],
+    [' 05173 ', 'http://localhost:5173/'],
+    ['80', 'http://localhost/'],
+    ['65535', 'http://localhost:65535/']
+  ]) {
+    assert.equal(submittedLoopbackURL(input)?.href, expected, input);
+  }
+  for (const input of ['0', '00000', '65536', '123456', '12.5', '3000/path']) {
+    assert.equal(submittedLoopbackURL(input), null, input);
+  }
+});
+
 test('native preview bounds stay within the host content area', () => {
   assert.deepEqual(previewBounds({ x: 302.5, y: 85.5, width: 530, height: 500 }, [700, 500]),
     { x: 303, y: 86, width: 397, height: 414 });

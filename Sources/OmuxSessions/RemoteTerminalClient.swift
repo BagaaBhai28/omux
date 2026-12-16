@@ -13,6 +13,7 @@ public final class RemoteTerminalClient {
     private var deviceKey: P256.Signing.PrivateKey?
     private var connecting = false
     public private(set) var isViewOnly = true
+    public private(set) var trustedSession: UUID?
     public var onDisconnect: ((any Error) -> Void)?
 
     public init() {}
@@ -20,6 +21,7 @@ public final class RemoteTerminalClient {
     @discardableResult
     public func connect(to pairing: SessionPairing, onPairingCode: (String) -> Void = { _ in }) async throws -> SessionPairing {
         guard !connecting else { throw RemoteSessionError.disconnected }
+        trustedSession = nil
         connecting = true
         defer { connecting = false }
         do {
@@ -131,6 +133,7 @@ public final class RemoteTerminalClient {
     }
 
     public func disconnect() {
+        trustedSession = nil
         connected = false
         peer?.close()
     }
@@ -138,6 +141,7 @@ public final class RemoteTerminalClient {
     public func sessions() async throws -> [TerminalSessionInfo] {
         let reply = try await request(.list)
         guard let sessions = reply.sessions else { throw RemoteSessionError.invalidMessage }
+        trustedSession = reply.trustedSession
         return sessions
     }
 
@@ -148,8 +152,8 @@ public final class RemoteTerminalClient {
         return screen
     }
 
-    public func send(_ bytes: Data, to id: UUID) async throws {
-        _ = try await request(.input, sessionID: id, bytes: bytes)
+    public func send(_ bytes: Data, to id: UUID, attention: UUID? = nil, grant: UUID? = nil) async throws {
+        _ = try await request(.input, sessionID: id, bytes: bytes, attentionID: attention, trustedSession: grant)
     }
 
     public func reply(_ bytes: Data, to id: UUID, attention: UUID, replyID: UUID) async throws {

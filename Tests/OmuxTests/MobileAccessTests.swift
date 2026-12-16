@@ -339,10 +339,10 @@ private func screenContains(_ text: String, client: RemoteTerminalClient, sessio
     host.accountPermitsAccess = { true }
     let phone = try #require(host.devices.first)
     host.trust(phone.id, minutes: 15)
-    let grant = try #require(try await client.request(.list).trustedSession)
+    _ = try await client.sessions()
+    let grant = try #require(client.trustedSession)
     for key in ["\u{1b}[1;2D", "\u{1b}[B", "\u{1b}[Z", "Green", "\r"] {
-        _ = try await client.request(.input, sessionID: session.id, bytes: Data(key.utf8),
-                                     attentionID: token, trustedSession: grant)
+        try await client.send(Data(key.utf8), to: session.id, attention: token, grant: grant)
     }
     for attention in [nil, UUID()] {
         await #expect(throws: RemoteSessionError.self) {

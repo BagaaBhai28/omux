@@ -4,6 +4,8 @@ const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { createRequire } = require('node:module');
+const { runInNewContext } = require('node:vm');
 const { test } = require('node:test');
 const { setImmediate: nextTurn } = require('node:timers/promises');
 const { APP_URL } = require('../src/assets.cjs');
@@ -11,6 +13,8 @@ const { attachWorkspace } = require('../src/desktop-workspace.cjs');
 const { resolveShell, terminalSessions } = require('../src/terminal.cjs');
 const { createWSLProfiles } = require('../src/wsl.cjs');
 const { freshWorkspace, validateWorkspace, loadWorkspace, saveWorkspace } = require('../src/workspace.cjs');
+
+const resolveTestShell = profile => resolveShell(profile, {}, () => true);
 
 function temporary(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'Omux test é '));
@@ -24,7 +28,56 @@ test('shell profiles use system paths and prefer PowerShell 7', () => {
     name: 'PowerShell 7', file: 'C:\\Program Files\\PowerShell\\7\\pwsh.exe', args: ['-NoLogo']
   });
   assert.match(resolveShell('powershell', env, () => false).file, /WindowsPowerShell\\v1\.0\\powershell\.exe$/);
-  assert.equal(resolveShell('cmd', env).file, 'C:\\Windows\\System32\\cmd.exe');
+  assert.equal(resolveShell('cmd', env, () => true).file, 'C:\\Windows\\System32\\cmd.exe');
+});
+
+test('an unavailable Command Prompt reports how to retry and leaves the pane reusable', async t => {
+  const folder = temporary(t);
+  const systemRoot = { SystemRoot: 'D:/Windows' };
+  const expected = path.win32.join('D:/Windows', 'System32', 'cmd.exe');
+  let available = false;
+  let terminal;
+  let starts = 0;
+  const sessions = terminalSessions({ isDestroyed: () => true }, {
+    shell: profile => resolveShell(profile, systemRoot, file => available && file === expected),
+    spawn(file, args, options) {
+      starts++;
+      if (!available) throw new Error('Failed to start PTY.');
+      assert.equal(file, expected);
+      assert.deepEqual(args, ['/d']);
+      assert.equal(options.cwd, folder);
+      terminal = { onExit(handler) { this.exit = handler; }, onData() {} };
+      return terminal;
+    }
+  });
+  const request = { id: randomUUID(), profile: 'cmd', cols: 80, rows: 24 };
+  await assert.rejects(sessions.start(request, folder), /could not find cmd\.exe.*Restart Shell/);
+  assert.equal(starts, 0);
+  assert.equal(sessions.hasLive(), false);
+
+  available = true;
+  assert.deepEqual(await sessions.start(request, folder), { name: 'Command Prompt', notice: '' });
+  assert.equal(starts, 1);
+  terminal.exit({ exitCode: 0 });
+  assert.equal(sessions.hasLive(), false);
+});
+
+test('the explicit Windows PowerShell profile persists and bypasses PowerShell 7', { skip: process.platform !== 'win32' }, t => {
+  const folder = temporary(t);
+  const file = path.join(folder, 'workspace.json');
+  const workspace = freshWorkspace(folder);
+  workspace.tabs[0].tree.profile = 'windows-powershell';
+  const env = { SystemRoot: 'D:/Windows', ProgramFiles: 'D:/Program Files' };
+  const shell = resolveShell(workspace.tabs[0].tree.profile, env, () => true);
+  assert.deepEqual(shell, {
+    name: 'Windows PowerShell',
+    file: path.win32.join(env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+    args: ['-NoLogo']
+  });
+  assert.equal(resolveShell('powershell', env, () => true).name, 'PowerShell 7');
+  assert.equal(resolveShell('powershell', env, () => false).name, 'Windows PowerShell');
+  saveWorkspace(file, workspace);
+  assert.deepEqual(loadWorkspace(file), { workspace, recovery: null });
 });
 
 test('terminal sessions isolate output and input, coalesce resize, and close independently', async t => {
@@ -33,6 +86,7 @@ test('terminal sessions isolate output and input, coalesce resize, and close ind
   const processes = [];
   const owner = { isDestroyed: () => false, send: (...args) => events.push(args) };
   const session = terminalSessions(owner, {
+    shell: resolveTestShell,
     spawn: (file, args, options) => {
       const calls = [];
       const terminal = {
@@ -84,6 +138,7 @@ test('workspace shutdown waits for all exits, including panes already closing', 
     isDestroyed: () => true,
     send: () => assert.fail('Shutdown must not send terminal events to a destroyed window.')
   }, {
+    shell: resolveTestShell,
     spawn() {
       const pty = { kills: 0, kill() { this.kills++; }, onExit(fn) { this.exit = fn; }, onData() {} };
       ptys.push(pty);
@@ -171,6 +226,7 @@ test('a pending WSL launch leaves local shells available and cannot spawn after 
   let onExit;
   const folder = temporary(t);
   const terminal = terminalSessions({}, {
+    shell: resolveTestShell,
     wsl: { shell(_name, _folder, value) { signal = value; return promise; } },
     spawn(file, args, options) {
       spawned.push({ file, args, options });
@@ -286,10 +342,70 @@ test('a failed primary replacement leaves first launch clean and retains the las
   assert.deepEqual(loadWorkspace(file), { workspace: first, recovery: 'backup' });
 });
 
+test('a project removed during confirmation leaves the current workspace and terminals open', async t => {
+  const dir = temporary(t);
+  const [original, vanished, replacement] = ['Original project', 'Unavailable project', 'Replacement project']
+    .map(name => fs.mkdirSync(path.join(dir, name), { recursive: true }));
+  const file = path.join(dir, 'workspace-v1.json');
+  const previous = saveWorkspace(file, freshWorkspace(original));
+  const handlers = new Map();
+  const window = new EventEmitter();
+  const frame = { url: APP_URL };
+  const owner = Object.assign(new EventEmitter(), { mainFrame: frame, isDestroyed: () => false });
+  window.webContents = owner;
+  let selected = vanished;
+  let closeCalls = 0;
+
+  const workspaceModule = require.resolve('../src/desktop-workspace.cjs');
+  const requireWorkspaceDependency = createRequire(workspaceModule);
+  const loaded = { exports: {} };
+  runInNewContext(fs.readFileSync(workspaceModule, 'utf8'), {
+    module: loaded,
+    require(name) {
+      const dependency = requireWorkspaceDependency(name);
+      if (name !== './terminal.cjs') return dependency;
+      return {
+        ...dependency,
+        terminalSessions: () => ({
+          hasLive: () => true,
+          closeAll: () => { closeCalls += 1; }
+        })
+      };
+    }
+  }, { filename: workspaceModule });
+
+  const stop = loaded.exports.attachWorkspace({
+    ipcMain: { handle: (name, handler) => handlers.set(name, handler) },
+    dialog: {
+      showOpenDialog: async () => ({ canceled: false, filePaths: [selected] }),
+      async showMessageBox() {
+        if (selected === vanished) fs.rmdirSync(vanished);
+        return { response: 1 };
+      }
+    },
+    preview: {}, window, userData: dir
+  });
+  t.after(stop);
+  const event = { sender: owner, senderFrame: frame };
+
+  await assert.rejects(handlers.get('workspace:open')(event), /folder is unavailable/);
+  assert.equal(closeCalls, 0);
+  assert.deepEqual(handlers.get('workspace:read')(event), previous);
+  assert.deepEqual(loadWorkspace(file), { workspace: previous, recovery: null });
+
+  selected = replacement;
+  const opened = await handlers.get('workspace:open')(event);
+  assert.equal(closeCalls, 1);
+  assert.equal(opened.folder, replacement);
+  assert.notEqual(opened.active, previous.active);
+  assert.deepEqual(loadWorkspace(file), { workspace: opened, recovery: null });
+});
+
 test('workspace IPC reports recovery, rejects other windows and frames, and preserves a cancelled selection', async t => {
   const dir = temporary(t);
   const file = path.join(dir, 'workspace-v1.json');
   const previous = freshWorkspace(path.join(dir, 'Previous project'));
+  fs.mkdirSync(previous.folder);
   saveWorkspace(file, previous);
   saveWorkspace(file, freshWorkspace());
   fs.writeFileSync(file, '{');
@@ -320,7 +436,9 @@ test('workspace IPC reports recovery, rejects other windows and frames, and pres
   assert.equal(await handlers.get('workspace:open')(event), null);
   assert.deepEqual(read(event), original);
   pickerResult = { canceled: false, filePaths: [dir] };
-  assert.equal((await handlers.get('workspace:open')(event)).folder, dir);
+  const opened = await handlers.get('workspace:open')(event);
+  assert.equal(opened.folder, dir);
+  assert.notEqual(opened.tabs[0].id, previous.tabs[0].id);
   assert.deepEqual(loadWorkspace(file), { workspace: read(event), recovery: null });
   assert.equal(read(event).recovery, undefined);
   await stop();
@@ -328,6 +446,63 @@ test('workspace IPC reports recovery, rejects other windows and frames, and pres
   assert.equal(await handlers.get('workspace:open')(event), null);
   window.emit('closed');
   assert.equal(handlers.size, 0);
+});
+
+test('locating a missing project keeps the saved workspace layout', async t => {
+  for (const scenario of ['moved project', 'recreated before the picker opens', 'recreated while the picker is open']) {
+    await t.test(scenario, async t => {
+      const dir = temporary(t);
+      const originalFolder = path.join(dir, 'Original project');
+      fs.mkdirSync(originalFolder);
+      const workspace = freshWorkspace(originalFolder);
+      const tab = workspace.tabs[0];
+      Object.assign(tab, { name: 'Build', order: 2, folder: originalFolder });
+      const commandPrompt = { id: randomUUID(), profile: process.platform === 'linux' ? 'sh' : 'cmd' };
+      tab.tree = { axis: 'rows', ratio: 0.6, first: tab.tree, second: commandPrompt };
+      tab.active = commandPrompt.id;
+      workspace.tabs.unshift({ ...freshWorkspace(originalFolder).tabs[0], name: 'Design', order: 5 });
+      const file = path.join(dir, 'workspace-v1.json');
+      saveWorkspace(file, workspace);
+
+      const moved = scenario === 'moved project';
+      const selectedFolder = moved ? path.join(dir, 'Moved project') : originalFolder;
+      if (moved) fs.renameSync(originalFolder, selectedFolder);
+      else fs.rmdirSync(originalFolder);
+
+      const handlers = new Map();
+      const window = new EventEmitter();
+      const frame = { url: APP_URL };
+      const owner = Object.assign(new EventEmitter(), { mainFrame: frame, isDestroyed: () => false });
+      window.webContents = owner;
+      let dialogOptions;
+      let phoneResets = 0;
+      const stop = attachWorkspace({
+        ipcMain: { handle: (name, handler) => handlers.set(name, handler) },
+        dialog: {
+          async showOpenDialog(_window, options) {
+            dialogOptions = options;
+            if (scenario === 'recreated while the picker is open') fs.mkdirSync(originalFolder);
+            return { canceled: false, filePaths: [selectedFolder] };
+          }
+        },
+        preview: {}, window, userData: dir,
+        phoneHost: () => ({ reset() { phoneResets++; }, stop() {} })
+      });
+      t.after(stop);
+      const event = { sender: owner, senderFrame: frame };
+      if (scenario === 'recreated before the picker opens') fs.mkdirSync(originalFolder);
+      const expected = {
+        ...workspace, folder: selectedFolder,
+        tabs: [workspace.tabs[0], { ...tab, folder: selectedFolder }]
+      };
+      assert.deepEqual(await handlers.get('workspace:open')(event), expected);
+      assert.deepEqual(handlers.get('workspace:read')(event), expected);
+      assert.deepEqual(loadWorkspace(file), { workspace: expected, recovery: null });
+      assert.equal(phoneResets, 1);
+      assert.equal(dialogOptions.title, 'Locate Project Folder');
+      assert.equal(dialogOptions.defaultPath, undefined);
+    });
+  }
 });
 
 test('workspace names and order survive a layout save', t => {
@@ -347,4 +522,13 @@ test('only explicit workspace pins survive layout validation', () => {
   const restored = validateWorkspace(JSON.parse(JSON.stringify(layout)), null);
   assert.equal(restored.tabs[0].pinned, true);
   assert.equal(restored.tabs[1].pinned, undefined);
+});
+
+test('Linux retains Bash and sh and rejects Windows PowerShell', { skip: process.platform !== 'linux' }, () => {
+  const workspace = freshWorkspace();
+  assert.equal(workspace.tabs[0].tree.profile, 'bash');
+  workspace.tabs[0].tree.profile = 'sh';
+  assert.equal(validateWorkspace(workspace, null).tabs[0].tree.profile, 'sh');
+  workspace.tabs[0].tree.profile = 'windows-powershell';
+  assert.throws(() => validateWorkspace(workspace, null), /Invalid terminal pane/);
 });
