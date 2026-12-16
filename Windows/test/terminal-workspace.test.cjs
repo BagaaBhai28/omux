@@ -4,6 +4,7 @@ const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const vm = require('node:vm');
 const { test } = require('node:test');
 const { setImmediate: nextTurn } = require('node:timers/promises');
 const { APP_URL } = require('../src/assets.cjs');
@@ -189,6 +190,58 @@ test('a pending WSL launch leaves local shells available and cannot spawn after 
   const shutdown = terminal.closeAll();
   onExit({ exitCode: 1 });
   await shutdown;
+});
+
+test('cancelling the close warning lets a pending WSL shell finish starting', async t => {
+  const { promise, resolve } = Promise.withResolvers();
+  let onExit;
+  let signal;
+  const terminal = terminalSessions({ isDestroyed: () => true }, {
+    wsl: { shell(_name, _folder, value) { signal = value; return promise; } },
+    spawn: () => ({ onExit(callback) { onExit = callback; }, onData() {}, kill() {} })
+  });
+  const id = randomUUID();
+  const launch = terminal.start({ id, profile: 'wsl:Ubuntu', cols: 80, rows: 24 }, temporary(t));
+  assert.equal(terminal.running(id), false);
+  assert.equal(terminal.runningOrStarting(id), true);
+
+  const renderer = fs.readFileSync(path.join(__dirname, '../src/renderer.js'), 'utf8');
+  const start = renderer.indexOf('  async function confirmClose(');
+  const end = renderer.indexOf('  function closeTab(', start);
+  const tab = { tree: { id } };
+  const heading = {};
+  const dialog = {
+    open: false,
+    querySelector: () => heading,
+    showModal() { this.open = true; },
+    close(value) { this.open = false; this.returnValue = value; this.onclose(); }
+  };
+  const confirmClose = vm.runInNewContext(`${renderer.slice(start, end)}\nconfirmClose`, {
+    api: { terminal: { runningCount: ids => new Set(ids.filter(terminal.runningOrStarting)).size } },
+    byId: () => dialog,
+    document: { querySelector: () => dialog.open ? dialog : null },
+    panes: new Map([[id, { session: id }]]),
+    workspace: { tabs: [tab] },
+    checkingTerminalClose: false,
+    report: error => assert.fail(error)
+  });
+  let closed = false;
+  const close = () => { closed = true; terminal.close(id); };
+  await confirmClose(tab, [tab.tree], close);
+  assert.equal(dialog.open, true);
+  assert.equal(heading.textContent, 'End this terminal session?');
+  dialog.close('cancel');
+  assert.equal(closed, false);
+  assert.equal(signal.aborted, false);
+
+  resolve({ name: 'WSL — Ubuntu', file: 'wsl.exe', args: [] });
+  assert.deepEqual(await launch, { name: 'WSL — Ubuntu', notice: '' });
+  assert.equal(terminal.running(id), true);
+  await confirmClose(tab, [tab.tree], close);
+  dialog.close('end');
+  onExit({ exitCode: 0 });
+  assert.equal(closed, true);
+  assert.equal(terminal.runningOrStarting(id), false);
 });
 
 test('a WSL terminal starts ConPTY at the latest pane size and keeps the fallback notice', async () => {

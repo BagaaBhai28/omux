@@ -8,6 +8,7 @@ function attachWorkspace({ ipcMain, dialog, window, userData, preview, phoneHost
   const terminals = sessionRuntime
     ? require('./session-client.cjs').persistentSessions(owner,{userData,...sessionRuntime})
     : terminalSessions(owner);
+  const needsCloseConfirmation = sessionRuntime ? terminals.running : terminals.runningOrStarting;
   const file = path.join(userData, 'workspace-v1.json');
   let { workspace, recovery } = loadWorkspace(file);
   const phone = phoneHost?.({ window, dialog, userData, terminals, folder: id => terminals.directory(id) ?? workspace.folder ?? require('node:os').homedir() });
@@ -129,7 +130,7 @@ function attachWorkspace({ ipcMain, dialog, window, userData, preview, phoneHost
         throw new Error('Invalid terminal close request.');
       }
       if (stopping || choosingFolder || owner.isDestroyed()) return null;
-      return new Set(ids.filter(terminals.running)).size;
+      return new Set(ids.filter(needsCloseConfirmation)).size;
     },
     'terminal:close': id => terminals.close(id)
   };
