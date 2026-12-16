@@ -277,7 +277,8 @@ private struct TerminalList: View {
     }
 
     var body: some View {
-        List(matchingTerminals) { terminal in
+        let matches = matchingTerminals
+        List(matches) { terminal in
             NavigationLink {
                 TerminalDetail(connection: connection, terminalID: terminal.id, title: terminal.title)
             } label: {
@@ -305,6 +306,14 @@ private struct TerminalList: View {
                     "No Terminals", systemImage: "terminal",
                     description: Text("Open a terminal in omux on your Mac.")
                 )
+            } else if matches.isEmpty {
+                ContentUnavailableView {
+                    Label("No Matching Terminals", systemImage: "magnifyingglass")
+                } description: {
+                    Text("Try another terminal name or folder path.")
+                } actions: {
+                    Button("Clear Search") { search = "" }
+                }
             }
         }
         .navigationTitle("Terminals")
