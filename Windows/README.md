@@ -73,7 +73,32 @@ Trust allows commands as your desktop user across all open terminals. The biomet
 
 Use a preview with **Mobile access** and a matching Android companion. On the PC, choose a reachable private IPv4 address or **Built-in Tailscale**, then choose View Only or Strict Mode. Authorize Tailscale if prompted. Scan the invitation in Omnix on Android within two minutes. Compare the code and approve only your phone. Strict Mode allows reviewed commands and file writes across all open terminals. Pair one phone per session. Stopping access, locking Windows or quitting ends the pairing.
 
-With control enabled, share a local development server port for up to 15 minutes. Stop sharing before switching servers on the same port. Upload saves up to 64 MiB per file to the terminal's starting project folder or an existing subfolder. Changing directories inside the shell does not change the upload destination. Use **Received** to copy a path or show the file in Explorer. **Open** displays common images, supported videos or plain text in a side panel. Double-click the filename or focus it and press F2 to rename on a drive supporting hard links. **Delete** asks before moving the file to the Recycle Bin. Clearing history keeps the files. The phone keeps the original path. **Sent files** on Android can paste a saved path without pressing Enter. Temporary attachments expire after 15 minutes or when access ends. WSL path pasting assumes default drive mounts.
+With control enabled, share a local development server port for up to 15 minutes. Stop sharing before switching servers on the same port.
+
+### Received files
+
+**Upload** saves up to 64 MiB per file to the terminal's starting project folder
+or an existing subfolder. Changing directories inside the shell does not change
+the upload destination.
+
+In **Received**, choose **Copy path** or **Show in folder** to locate an upload.
+**Open** displays common images, supported videos or plain text in a side panel.
+Double-click the filename or focus it and press F2 to rename it on a drive that
+supports hard links. **Delete** moves the selected file to the Recycle Bin after
+you confirm. **Clear history** empties the Received list and leaves uploaded
+files in their current folders.
+
+Android's **Sent files** keeps the original path. It can paste that path without
+pressing Enter while the file is still available in **Received**. For example,
+if you moved `notes.txt` to an `archive` folder in File Explorer, use the path
+from its new location. If you renamed the file in
+**Received**, use **Copy path** there to get the updated path. If you cannot
+find the file on the desktop, upload it from the phone again to create a new
+Received entry. WSL path pasting assumes default drive mounts.
+
+Temporary attachments keep their original expiry after **Clear history**.
+Omux removes them after 15 minutes or when phone access ends. Use **Upload**
+to save a file you want to keep.
 
 Use **Account** to sign in through the browser. Omux stores the encrypted session under the current Windows user profile and waits for refresh on normal quit. Signing out removes the session. Phone pairing is separate from account sign-in.
 
