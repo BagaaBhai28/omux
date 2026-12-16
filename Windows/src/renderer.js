@@ -604,6 +604,7 @@
     pane.cols = Math.min(500, pane.terminal.cols);
     pane.rows = Math.min(300, pane.terminal.rows);
     sessions.set(id, pane);
+    pane.historyTruncated = false;
     paneStatus(pane, 'starting', 'Starting…');
     pane.terminal.options.disableStdin = true;
     try {
@@ -615,7 +616,7 @@
       }
       pane.title.textContent = shell.name;
       pane.title.title = shell.name;
-      if (shell.historyTruncated === true) pane.historyTruncated = true;
+      pane.historyTruncated = shell.historyTruncated === true;
       pane.terminal.options.disableStdin = false;
       paneStatus(pane, 'running', shell.notice);
     } catch (error) {
