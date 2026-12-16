@@ -451,11 +451,8 @@ struct WorkspaceView: View {
         sidebarSearch = ""
         if let workspace {
             model.select(workspace)
-        } else if model.activeBrowser != nil {
-            model.focusBrowserAddress()
         } else {
-            let active = model.active
-            model.focus(active.focusedPane, in: active, requestResponder: true)
+            model.restoreWorkspaceResponder()
         }
     }
 

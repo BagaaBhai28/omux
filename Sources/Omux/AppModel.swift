@@ -708,6 +708,16 @@ final class AppModel {
         if activeBrowser != nil { addressFocusGeneration += 1 }
     }
 
+    func restoreWorkspaceResponder() {
+        if let mirror = active.tmuxMirror {
+            mirror.requestFocus()
+        } else if activeBrowser != nil {
+            focusBrowserAddress()
+        } else {
+            focusGeneration += 1
+        }
+    }
+
     func createBrowserProfile(named name: String) -> BrowserProfile? {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty,

@@ -1,4 +1,6 @@
+import AppKit
 import Foundation
+import SwiftUI
 import Testing
 @testable import Omux
 
@@ -76,8 +78,53 @@ import Testing
     try #require(await waitForMirror { mirror.current?.layout.panes.count == 2 && mirror.current?.zoomed == false })
     mirror.newWindow()
     try #require(await waitForMirror { mirror.windows.count == 2 && mirror.current?.layout.panes.count == 1 })
+    try await verifySidebarSearchRestoresMirrorFocus(mirror, folder: root)
     mirror.stop()
     #expect(try run(["has-session", "-t", "=omux-fixture"]) == 0)
+}
+
+@MainActor
+private func verifySidebarSearchRestoresMirrorFocus(_ mirror: TmuxMirror, folder: URL) async throws {
+    _ = NSApplication.shared
+    let suite = "OmuxMirrorFocus-\(UUID())"
+    let preferences = try #require(UserDefaults(suiteName: suite))
+    defer { preferences.removePersistentDomain(forName: suite) }
+    let model = AppModel(services: WorkspaceServices(preferences: preferences), windowID: UUID(), directory: folder)
+    let local = model.activeTerminal
+    defer { local?.close() }
+    model.active.tmuxMirror = mirror
+    let id = try #require(mirror.focusedPane)
+    let pane = try #require(mirror.terminal(id))
+
+    let frame = NSRect(x: 0, y: 0, width: 760, height: 440)
+    let window = NSWindow(contentRect: frame, styleMask: .titled, backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    defer { window.close() }
+    let view = NSHostingView(rootView: TmuxMirrorView(mirror: mirror) {})
+    window.contentView = view
+    func mirrorHasFocus() -> Bool {
+        view.layoutSubtreeIfNeeded()
+        return window.firstResponder === pane
+    }
+    try #require(await waitForMirror(mirrorHasFocus))
+    let search = NSTextField(string: "")
+    window.contentView?.addSubview(search)
+    try #require(window.makeFirstResponder(search))
+    #expect(window.firstResponder !== pane)
+
+    model.restoreWorkspaceResponder()
+    try #require(await waitForMirror(mirrorHasFocus))
+    #expect(mirror.focusedPane == id)
+
+    var typed = Data()
+    let sink = pane.externalInput
+    pane.externalInput = { typed.append(contentsOf: $0) }
+    defer { pane.externalInput = sink }
+    let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                            timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                            characters: "a", charactersIgnoringModifiers: "a", isARepeat: false, keyCode: 0))
+    window.firstResponder?.keyDown(with: event)
+    #expect(typed == Data("a".utf8))
 }
 
 @MainActor
