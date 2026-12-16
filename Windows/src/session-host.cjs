@@ -28,13 +28,21 @@ function read(socket, callback) {
 }
 function serve(secret) {
   let client, idle;
+  let hasAttached = false, closing = false;
   const panes = new Map();
-  function checkIdle(disconnected=false){
+  function stopIdleHost(){
+    closing = true;
+    server.close(async ()=>{
+      await terminals.closeAll();
+      // ConPTY can keep native handles alive after the last terminal exits.
+      process.exit(0);
+    });
+  }
+  function checkIdle(){
     clearTimeout(idle);
-    if (client || panes.size) return;
-    // On Windows an idle host keeps ConPTY loaded and prevents uninstall.
-    // Preserve the startup grace period before the first client attaches.
-    if (disconnected && process.platform === 'win32') server.close();
+    if (closing || client || panes.size) return;
+    // Give a newly launched helper time to receive its first connection.
+    if (hasAttached && process.platform === 'win32') stopIdleHost();
     else idle=setTimeout(()=>server.close(),10000);
   }
   const terminals=terminalSessions({
@@ -52,7 +60,7 @@ function serve(secret) {
     }
   });
   async function handle(socket,msg){
-    if(socket!==client || socket.destroyed)return;
+    if(closing || socket!==client || socket.destroyed)return;
     const {op,id,request,folder,seq}=msg;
     const done=value=>send(socket,{seq,value});
     try {
@@ -87,7 +95,7 @@ function serve(secret) {
         case 'close': panes.delete(id);terminals.close(id);return;
         case 'shutdown': {
           // A full quit is distinct from resetting the panes for another folder.
-          // ConPTY can retain native handles even after its last terminal exits.
+          closing=true;
           server.close();
           panes.clear();
           await terminals.closeAll();
@@ -113,10 +121,11 @@ function serve(secret) {
       if(client===socket){
         client=null;
         for(const pane of panes.values())pane.client=null;
-        checkIdle(true);
+        checkIdle();
       }
     });
     read(socket,msg=>{
+      if(closing)return socket.destroy();
       if(authorized)return void handle(socket,msg);
       if(!hello && /^[a-f0-9]{64}$/.test(msg.hello)){
         hello=msg.hello;
@@ -125,6 +134,7 @@ function serve(secret) {
       if(!hello || msg.proof!==proof(secret,'desktop',challenge) || (client && !client.destroyed))
         return socket.destroy();
       authorized=true;
+      hasAttached=true;
       client=socket;
       clearTimeout(deadline);
       checkIdle();

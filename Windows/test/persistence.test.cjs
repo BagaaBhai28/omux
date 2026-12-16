@@ -3,11 +3,12 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const os=require('node:os');
 const path=require('node:path');
-const {execFileSync}=require('node:child_process');
+const {execFileSync,fork}=require('node:child_process');
 const {randomUUID}=require('node:crypto');
+const {once}=require('node:events');
 const {setTimeout:delay}=require('node:timers/promises');
 const {persistentSessions}=require('../src/session-client.cjs');
-const {endpoint,proof}=require('../src/session-host.cjs');
+const {endpoint,nonce,proof}=require('../src/session-host.cjs');
 
 async function client(mode,dir,id){
   const windows=process.platform==='win32';
@@ -67,5 +68,53 @@ if(process.argv[2]==='client'){
       await delay(650);
       process.kill(Number(fs.readFileSync(path.join(dir,'job.pid'))),0);
       run('second');
+    });
+
+  test('the Windows helper exits when the final detached shell ends',
+    {skip:process.platform!=='win32',timeout:25000},async t=>{
+      const dir=fs.mkdtempSync(path.join(os.tmpdir(),'omux-idle-'));
+      const key=nonce();
+      fs.writeFileSync(path.join(dir,'terminal-host-v1.key'),key);
+      fs.writeFileSync(path.join(dir,'job.cjs'),`
+        const fs = require('node:fs');
+        fs.writeFileSync('ready', '');
+        const poll = setInterval(() => {
+          if (!fs.existsSync('finish')) return;
+          fs.writeFileSync('completed', '');
+          clearInterval(poll);
+        }, 30);
+        setTimeout(() => process.exit(2), 15000).unref();
+      `);
+      const worker=fork(path.join(__dirname,'../src/session-host.cjs'),[],{
+        execArgv:[],stdio:['ignore','ignore','ignore','ipc'],windowsHide:true
+      });
+      const exited=once(worker,'exit');
+      t.after(async()=>{
+        fs.writeFileSync(path.join(dir,'finish'),'');
+        if(worker.exitCode===null && worker.signalCode===null)worker.kill();
+        await exited;
+        fs.rmSync(dir,{recursive:true,force:true});
+      });
+      const ready=once(worker,'message',{signal:AbortSignal.timeout(5000)});
+      worker.send(key);
+      assert.deepEqual(await ready,['ready']);
+
+      const host=persistentSessions({isDestroyed:()=>false,send(){}},{
+        node:process.execPath,userData:dir,safeStorage:{
+          isEncryptionAvailable:()=>true,decryptString:data=>data.toString()
+        }
+      });
+      const id=randomUUID();
+      await host.start({id,profile:'cmd',cols:80,rows:24},dir);
+      host.write(id,`"${process.execPath}" job.cjs & exit\r`);
+      for(let attempt=0;attempt<100&&!fs.existsSync(path.join(dir,'ready'));attempt++)await delay(50);
+      assert.ok(fs.existsSync(path.join(dir,'ready')),'The terminal job did not start');
+
+      await host.detach();
+      assert.equal(worker.exitCode,null,'The helper exited while the retained shell was active');
+      const stopped=once(worker,'exit',{signal:AbortSignal.timeout(8000)});
+      fs.writeFileSync(path.join(dir,'finish'),'');
+      assert.deepEqual(await stopped,[0,null]);
+      assert.ok(fs.existsSync(path.join(dir,'completed')),'The detached terminal job did not finish');
     });
 }
