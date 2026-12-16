@@ -50,9 +50,21 @@ import Testing
     for _ in 0..<60 where host.starting { try await Task.sleep(for: .milliseconds(30)) }
     let invitation = try #require(host.pairing(for: "127.0.0.1"))
     let rows = [["Staged", "+hello", ""]]
+    #expect(host.reviewCapturedAt(workspace, kind: "Tasks") == nil)
     #expect(!host.shareReview(workspace, kind: "Changes", rows: rows))
     try await pair(client, to: invitation, on: host)
     #expect(try await client.request(.list).supportsReview == true)
+    for kind in ["Tasks", "Decisions", "Initiatives"] {
+        #expect(host.shareReview(workspace, kind: kind, rows: [["First"]]))
+        let first = try #require(host.reviewCapturedAt(workspace, kind: kind))
+        #expect(!host.shareReview(workspace, kind: kind, rows: []))
+        #expect(host.reviewCapturedAt(workspace, kind: kind) == first)
+        #expect(host.shareReview(workspace, kind: kind, rows: [["Second"]]))
+        let second = try #require(host.reviewCapturedAt(workspace, kind: kind))
+        #expect(second > first)
+        host.clearReview(workspace, kind: kind)
+        #expect(host.reviewCapturedAt(workspace, kind: kind) == nil)
+    }
     #expect(!host.shareReview(workspace, kind: "Changes", rows: [[String(repeating:"x",count:800001)]]))
     #expect(host.shareReview(workspace, kind: "Changes", rows: rows))
     #expect(try await client.request(.reviewSnapshot, sessionID: session.id, reviewKind: "Changes").reviewRows == rows)
@@ -113,4 +125,47 @@ import Testing
     #expect(GitDiffView.fileLabel(lines, header: 7) == "new")
     #expect(GitDiffView.fileLabel(lines, header: 10) == "bin")
     #expect(GitDiffView.fileLabel(lines, header: 12) == "README.md")
+}
+
+@MainActor
+@Test func untrackedPreviewRespectsGitAndOutputLimits() async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    func git(_ arguments: String...) throws {
+        let process = Process()
+        process.currentDirectoryURL = folder
+        process.executableURL = URL(filePath: "/usr/bin/git")
+        process.arguments = arguments
+        try process.run()
+        process.waitUntilExit()
+        try #require(process.terminationStatus == 0)
+    }
+    try git("init", "-q")
+    try Data("hidden\n".utf8).write(to: folder.appending(path: ".gitignore"))
+    try Data("private\n".utf8).write(to: folder.appending(path: "hidden"))
+    let text = folder.appending(path: "new [1].txt")
+    try Data("hello\nworld".utf8).write(to: text)
+    try Data([0, 1]).write(to: folder.appending(path: "binary"))
+    try FileManager.default.createSymbolicLink(at: folder.appending(path: "link"),
+                                               withDestinationURL: folder.appending(path: "hidden"))
+    let preview = try await GitDiffView.load(folder: folder, file: nil, scope: .untracked).get()
+    #expect(preview.text.contains("+hello\n+world"))
+    #expect(preview.text.contains("Binary file"))
+    #expect(!preview.text.contains("private"))
+    #expect(!preview.text.contains("+++ b/hidden"))
+    #expect(!preview.truncated)
+    let staged = try await GitDiffView.load(folder: folder, file: nil, scope: .staged).get()
+    #expect(staged.text.isEmpty)
+    try git("--literal-pathspecs", "add", "--", text.path)
+    try Data("modified\n".utf8).write(to: text)
+    let index = try await GitDiffView.load(folder: folder, file: text, scope: .staged).get()
+    let working = try await GitDiffView.load(folder: folder, file: text, scope: .unstaged).get()
+    #expect(index.text.contains("+hello"))
+    #expect(working.text.contains("+modified"))
+    let large = folder.appending(path: "large")
+    try Data(repeating: 65, count: 300_000).write(to: large)
+    let limited = try await GitDiffView.load(folder: folder, file: large, scope: .untracked).get()
+    #expect(limited.truncated)
+    #expect(limited.text.utf8.count == 256 * 1024)
 }
