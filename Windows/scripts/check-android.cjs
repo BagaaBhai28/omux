@@ -17,7 +17,7 @@ async function verify(){
     ports.push(port);
     return true;
   }
-  const host=phoneHost({userData,folder:()=>userData,terminals:{running:id=>id==='demo',write:(_,value)=>writes.push(value)},
+  const host=phoneHost({userData,folder:()=>userData,terminals:{instance:()=>userData,running:id=>id==='demo',write:(_,value)=>writes.push(value)},
     dialog:{showMessageBox:async()=>({response:1})}}, {app:{},powerMonitor:new EventEmitter()},
     {node:process.execPath,loopback:true,route});
   try {

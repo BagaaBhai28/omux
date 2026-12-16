@@ -99,3 +99,41 @@ test('Received preserves both files and their history when a rename collides', a
   assert.deepEqual(await receivedPaths(), [renamed, occupied]);
   assert.deepEqual(persistedPaths(), [renamed, occupied]);
 });
+
+test('an open approval cannot authorize a replacement terminal', {timeout:5000}, async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'omux-approval-'));
+  const worker = new EventEmitter();
+  const opened = Promise.withResolvers(), choice = Promise.withResolvers(), result = Promise.withResolvers();
+  worker.send = result.resolve;
+  worker.kill = () => {};
+  const writes = [];
+  let instance = {};
+  const terminals = {
+    instance: () => instance, running: () => !!instance,
+    write: (...args) => writes.push(args)
+  };
+  const window = {
+    isDestroyed: () => false, isMinimized: () => false, isVisible: () => true,
+    isFocused: () => true, flashFrame() {}
+  };
+  const dialog = {showMessageBox() { opened.resolve(); return choice.promise; }};
+  const host = phoneHost({userData:dir, folder:()=>dir, terminals, window, dialog},
+    {app:{}, powerMonitor:new EventEmitter()},
+    {auth:{authorized:()=>true, stop() {}}, fork:()=>worker, node:process.execPath, loopback:true});
+  t.after(() => { host.stop(); fs.rmSync(dir, {recursive:true, force:true}); });
+  await host.action('start', {address:'127.0.0.1', mode:'control'});
+  worker.emit('message', {paired:true});
+  const pane = {id:'pane', title:'Shell', workspaceID:'workspace'};
+  await host.action('frames', [pane]);
+  worker.emit('message', {id:'original', type:'request', connection:'phone',
+    request:{operation:'input', sessionID:pane.id, bytes:Buffer.from('pwd\r').toString('base64')}});
+  await opened.promise;
+  instance = null;
+  await host.action('frames', []);
+  // Even restoring the same pane ID, title and folder starts a different shell.
+  instance = {};
+  await host.action('frames', [{...pane}]);
+  choice.resolve({response:1});
+  assert.deepEqual(await result.promise, {id:'original', response:{error:'Desktop approval denied or expired.'}});
+  assert.deepEqual(writes, []);
+});
