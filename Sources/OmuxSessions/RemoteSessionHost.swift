@@ -41,12 +41,17 @@ public final class RemoteSessionHost {
         let id = UUID()
         let rows: [[String]]
         let audience: Set<UUID>
+        let capturedAt = Date.now
         let expiry = ContinuousClock.now.advanced(by: .seconds(600))
     }
     private var reviews: [UUID: [String: SharedReview]] = [:]
 
     public func hasReview(_ workspace: UUID, kind: String) -> Bool {
         reviews[workspace]?[kind] != nil
+    }
+
+    public func reviewCapturedAt(_ workspace: UUID, kind: String) -> Date? {
+        reviews[workspace]?[kind]?.capturedAt
     }
 
     public func clearReview(_ workspace: UUID, kind: String) {
