@@ -59,6 +59,46 @@ async function client(mode,dir,id){
 if(process.argv[2]==='client'){
   client(...process.argv.slice(3)).catch(e=>{console.error(e);process.exit(1);});
 }else{
+  test('shutdown confirms cleanup even with a trailing resize after failed startup', {timeout:15000},async t=>{
+    const dir=fs.mkdtempSync(path.join(os.tmpdir(),'omux-shutdown-'));
+    const key=nonce();
+    fs.writeFileSync(path.join(dir,'terminal-host-v1.key'),key,{mode:0o600});
+    const worker=fork(require.resolve('../src/session-host.cjs'),[],{
+      execArgv:[],stdio:['ignore','ignore','inherit','ipc'],windowsHide:true
+    });
+    const exited=once(worker,'exit');
+    let socket;
+    t.after(async()=>{
+      socket?.destroy();
+      if(worker.exitCode===null && worker.signalCode===null)worker.kill();
+      await exited;
+      fs.rmSync(dir,{recursive:true,force:true});
+    });
+    const ready=once(worker,'message',{signal:AbortSignal.timeout(5000)});
+    worker.send(key);
+    assert.equal((await ready)[0],'ready');
+
+    const net=require('node:net');
+    const connect=t.mock.method(net,'connect');
+    const host=desktopClient(dir);
+    assert.deepEqual(await host.list(),[]);
+    socket=connect.mock.calls[0].result;
+    connect.mock.restore();
+    const id=randomUUID();
+    if(process.platform==='win32'){
+      await host.start({id,profile:'powershell',cols:80,rows:24},dir);
+    }
+    await assert.rejects(host.start({id:randomUUID(),profile:'invalid',cols:80,rows:24},dir),
+      /Invalid terminal session request/);
+    // Deliver both frames together while the host is waiting for terminal exits.
+    socket.cork();
+    const stopped=host.shutdown();
+    await Promise.resolve();
+    host.resize(id,100,30);
+    socket.uncork();
+    await stopped;
+    assert.deepEqual(await exited,[0,null]);
+  });
   test('only local endpoints and distinct peer proofs',()=>{
     const key=randomUUID();
     assert.match(endpoint(key,'win32'),/^\\\\\.\\pipe\\omux-/);

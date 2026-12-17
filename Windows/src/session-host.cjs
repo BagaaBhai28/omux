@@ -119,8 +119,12 @@ function serve(secret) {
           server.close();
           panes.clear();
           await terminals.closeAll();
-          socket.end(JSON.stringify({seq,value:true})+'\n',()=>process.exit(0));
-          return;
+          // A completed pipe write does not guarantee the desktop read the reply.
+          // Let it close first, with a bound for unresponsive or older clients.
+          if(socket.destroyed)process.exit(0);
+          socket.once('close',()=>process.exit(0));
+          setTimeout(()=>process.exit(0),5000).unref();
+          return done(true);
         }
         case 'end': panes.clear();await terminals.closeAll();return done(true);
         case 'detach':
@@ -151,8 +155,9 @@ function serve(secret) {
       }
     });
     read(socket,msg=>{
-      if(closing)return socket.destroy();
+      // handle ignores late pane events without dropping the shutdown reply.
       if(authorized)return void handle(socket,msg);
+      if(closing)return socket.destroy();
       if(!hello && /^[a-f0-9]{64}$/.test(msg.hello)){
         hello=msg.hello;
         return send(socket,{challenge,proof:proof(secret,'host',hello)});
