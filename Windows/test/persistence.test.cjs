@@ -24,7 +24,7 @@ async function client(mode,dir,id){
   let output='';
   const host=desktopClient(dir,(_,data)=>{output+=data;});
   const ids=await host.list();
-  const request={id,profile,cols:100,rows:32};
+  const request={id,profile,cols:mode==='first'?100:70,rows:32};
   try{
     if(mode==='first'||mode==='profile-start'){
       assert.deepEqual(ids,[]);
@@ -41,6 +41,7 @@ async function client(mode,dir,id){
     }else{
       assert.ok(shell.resumed);
       assert.match(shell.history,/BACKGROUND_TICK/);
+      assert.deepEqual(shell.historySizes,[{offset:0,cols:100,rows:32}]);
       host.resize(id,110,40);
       host.write(id,'finish\r');
       await delay(400);
@@ -141,17 +142,22 @@ if (process.argv[2] !== 'client') {
     let total = 0;
     for (let offset = 0; offset < 50; offset += MAX_PANES) {
       const count = Math.min(MAX_PANES, 50 - offset);
-      const panes = Array.from({length:count}, (_,i) => ({history:'x'.repeat(300000) + ':' + (offset+i)}));
+      const {terminalHistory} = require('../src/terminal-replay.js');
+      const panes = Array.from({length:count}, (_,i) => {
+        const history = terminalHistory(80, 24);
+        history.append('x'.repeat(300000) + ':' + (offset+i));
+        return {history};
+      });
       const group = new Set(panes);
       trimReplay(group);
-      const quiet = panes.slice(1).map(p => p.history);
-      panes[0].history += 'y'.repeat(300000) + ':' + offset;
+      const quiet = panes.slice(1).map(p => p.history.snapshot());
+      panes[0].history.append('y'.repeat(300000) + ':' + offset);
       trimReplay(group);
-      assert.deepEqual(panes.slice(1).map(p => p.history), quiet);
+      assert.deepEqual(panes.slice(1).map(p => p.history.snapshot()), quiet);
       const limit = Math.min(262144, Math.floor(REPLAY_UNITS / count));
       panes.forEach((pane,i) => {
         assert.equal(pane.history.length, limit);
-        assert.ok(pane.history.endsWith(':' + (offset+i)));
+        assert.ok(pane.history.snapshot().history.endsWith(':' + (offset+i)));
       });
       const units = panes.reduce((sum,p) => sum + p.history.length, 0);
       assert.ok(units <= 2097152);

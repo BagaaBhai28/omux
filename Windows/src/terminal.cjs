@@ -107,6 +107,7 @@ function terminalSessions(owner, {
       entry.process?.resize(cols, rows);
       entry.cols = cols;
       entry.rows = rows;
+      return true;
     },
     close,
     closeAll() {

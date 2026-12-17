@@ -4,6 +4,7 @@ const net = require('node:net');
 const crypto = require('node:crypto');
 const {createInterface} = require('node:readline');
 const {terminalSessions} = require('./terminal.cjs');
+const {terminalHistory} = require('./terminal-replay.js');
 
 const MISSING_SESSION = 'The previous shell is no longer running. Use Restart Shell to start a new one.';
 
@@ -33,12 +34,8 @@ function read(socket, callback) {
 const REPLAY_UNITS = 2 * 1024 * 1024;
 function trimReplay(panes) {
   const limit = Math.min(262144, Math.floor(REPLAY_UNITS / panes.size));
-  for (const pane of panes.values()) {
-    if (pane.history.length <= limit) continue;
-    let start = pane.history.length - limit;
-    if (/[\uDC00-\uDFFF]/.test(pane.history[start])) start++;
-    pane.history = Buffer.from(pane.history.slice(start), 'utf16le').toString('utf16le');
-  }
+  for (const pane of panes.values()) pane.history.trimTo(limit);
+
 }
 
 function serve(secret) {
@@ -66,7 +63,7 @@ function serve(secret) {
       const pane=panes.get(id);
       if(!pane)return;
       if(event==='terminal:output'){
-        pane.history+=data;
+        pane.history.append(data);
         trimReplay(panes);
       }else{
         panes.delete(id);
@@ -90,11 +87,12 @@ function serve(secret) {
             await pane.started;
             if(!terminals.running(id))throw Error(MISSING_SESSION);
             pane.client=socket;
-            terminals.resize(id,request.cols,request.rows);
-            return done({...pane.shell,history:pane.history,resumed:true});
+            const snapshot=pane.history.snapshot();
+            if(terminals.resize(id,request.cols,request.rows))pane.history.resize(request.cols,request.rows);
+            return done({...pane.shell,...snapshot,resumed:true});
           }
           if(request.resumeOnly)throw Error(MISSING_SESSION);
-          pane={folder,profile:request.profile,client:socket,history:''};
+          pane={folder,profile:request.profile,client:socket,history:terminalHistory(request.cols,request.rows)};
           panes.set(id,pane);
           try {
             pane.started=terminals.start({...request,id},folder);
@@ -109,7 +107,11 @@ function serve(secret) {
           }
         }
         case 'write': if(panes.get(id)?.client===socket)terminals.write(id,msg.data);return;
-        case 'resize': if(panes.get(id)?.client===socket)terminals.resize(id,msg.cols,msg.rows);return;
+        case 'resize': {
+          const pane=panes.get(id);
+          if(pane?.client===socket && terminals.resize(id,msg.cols,msg.rows))pane.history.resize(msg.cols,msg.rows);
+          return;
+        }
         case 'close': panes.delete(id);terminals.close(id);return;
         case 'shutdown': {
           // A full quit is distinct from resetting the panes for another folder.
