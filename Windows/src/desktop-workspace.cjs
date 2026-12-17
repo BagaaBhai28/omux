@@ -1,6 +1,6 @@
 const path = require('node:path');
 const { APP_URL } = require('./assets.cjs');
-const { freshWorkspace, loadWorkspace, saveWorkspace } = require('./workspace.cjs');
+const { MAX_PANES, isID, freshWorkspace, loadWorkspace, saveWorkspace } = require('./workspace.cjs');
 const { isDirectory, terminalSessions } = require('./terminal.cjs');
 
 function attachWorkspace({ ipcMain, dialog, window, userData, preview, phoneHost, updates, sessionRuntime }) {
@@ -17,6 +17,7 @@ function attachWorkspace({ ipcMain, dialog, window, userData, preview, phoneHost
   const terminals = sessionRuntime
     ? require('./session-client.cjs').persistentSessions(output,{userData,...sessionRuntime})
     : terminalSessions(output);
+  const needsCloseConfirmation = sessionRuntime ? terminals.running : terminals.runningOrStarting;
   const file = path.join(userData, 'workspace-v1.json');
   let { workspace, recovery } = loadWorkspace(file);
   const phone = phoneHost?.({ window, dialog, userData, terminals, folder: id => terminals.directory(id) ?? workspace.folder ?? require('node:os').homedir() });
@@ -31,7 +32,11 @@ function attachWorkspace({ ipcMain, dialog, window, userData, preview, phoneHost
     stopping = true;
     phone?.stop();
     if (!sessionRuntime) return terminals.closeAll();
-    return detach === true ? terminals.detach() : terminals.shutdown();
+    const previous = workspace.retained ?? [];
+    const retained = detach === true ? [...previous, ...terminals.knownIDs()] : [];
+    const stopHost = detach === true ? terminals.detach() : terminals.shutdown();
+    if (!previous.length && !retained.length) return stopHost;
+    return stopHost.finally(() => { workspace = saveWorkspace(file, { ...workspace, retained }); });
   }
 
   const permitted = new Set(workspace.tabs.map(tab => tab.folder).filter(Boolean));
@@ -89,14 +94,18 @@ function attachWorkspace({ ipcMain, dialog, window, userData, preview, phoneHost
       } catch { return { folder, branch: '' }; }
     },
     'workspace:read': () => {
-      const data = recovery ? {...workspace,recovery} : workspace;
-      if (!sessionRuntime) return data;
-      return terminals.list().then(resume=>({...data,resume}));
+      const { retained = [], ...layout } = workspace;
+      const data = recovery ? {...layout,recovery} : layout;
+      if (!sessionRuntime) return recovery ? {...workspace,recovery} : workspace;
+      return terminals.list().then(
+        ids => ({ ...data, resume: [...new Set([...ids, ...retained])] }),
+        () => retained.length ? { ...data, resume: retained } : data
+      );
     },
     'workspace:save': data => {
       if (data?.folder !== workspace.folder) return;
       for (const tab of data.tabs) checked(tab.folder);
-      workspace = saveWorkspace(file, data);
+      workspace = saveWorkspace(file, { ...data, retained: workspace.retained });
     },
     'workspace:open': async () => {
       if (choosingFolder || stopping) return null;
@@ -149,6 +158,13 @@ function attachWorkspace({ ipcMain, dialog, window, userData, preview, phoneHost
     },
     'terminal:write': (id, value) => terminals.write(id, value),
     'terminal:resize': (id, cols, rows) => terminals.resize(id, cols, rows),
+    'terminal:running-count': ids => {
+      if (!Array.isArray(ids) || ids.length > MAX_PANES || !ids.every(isID)) {
+        throw new Error('Invalid terminal close request.');
+      }
+      if (stopping || choosingFolder || owner.isDestroyed()) return null;
+      return new Set(ids.filter(needsCloseConfirmation)).size;
+    },
     'terminal:close': id => { phone?.forgetTerminal(id); terminals.close(id); }
   };
   for (const [channel, handler] of Object.entries(handlers)) {

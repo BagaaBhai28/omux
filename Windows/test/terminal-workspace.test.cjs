@@ -247,6 +247,58 @@ test('a pending WSL launch leaves local shells available and cannot spawn after 
   await shutdown;
 });
 
+test('cancelling the close warning lets a pending WSL shell finish starting', async t => {
+  const { promise, resolve } = Promise.withResolvers();
+  let onExit;
+  let signal;
+  const terminal = terminalSessions({ isDestroyed: () => true }, {
+    wsl: { shell(_name, _folder, value) { signal = value; return promise; } },
+    spawn: () => ({ onExit(callback) { onExit = callback; }, onData() {}, kill() {} })
+  });
+  const id = randomUUID();
+  const launch = terminal.start({ id, profile: 'wsl:Ubuntu', cols: 80, rows: 24 }, temporary(t));
+  assert.equal(terminal.running(id), false);
+  assert.equal(terminal.runningOrStarting(id), true);
+
+  const renderer = fs.readFileSync(path.join(__dirname, '../src/renderer.js'), 'utf8');
+  const start = renderer.indexOf('  async function confirmClose(');
+  const end = renderer.indexOf('  function closeTab(', start);
+  const tab = { tree: { id } };
+  const heading = {};
+  const dialog = {
+    open: false,
+    querySelector: () => heading,
+    showModal() { this.open = true; },
+    close(value) { this.open = false; this.returnValue = value; this.onclose(); }
+  };
+  const confirmClose = runInNewContext(`${renderer.slice(start, end)}\nconfirmClose`, {
+    api: { terminal: { runningCount: ids => new Set(ids.filter(terminal.runningOrStarting)).size } },
+    byId: () => dialog,
+    document: { querySelector: () => dialog.open ? dialog : null },
+    panes: new Map([[id, { session: id }]]),
+    workspace: { tabs: [tab] },
+    checkingTerminalClose: false,
+    report: error => assert.fail(error)
+  });
+  let closed = false;
+  const close = () => { closed = true; terminal.close(id); };
+  await confirmClose(tab, [tab.tree], close);
+  assert.equal(dialog.open, true);
+  assert.equal(heading.textContent, 'End this terminal session?');
+  dialog.close('cancel');
+  assert.equal(closed, false);
+  assert.equal(signal.aborted, false);
+
+  resolve({ name: 'WSL — Ubuntu', file: 'wsl.exe', args: [] });
+  assert.deepEqual(await launch, { name: 'WSL — Ubuntu', notice: '' });
+  assert.equal(terminal.running(id), true);
+  await confirmClose(tab, [tab.tree], close);
+  dialog.close('end');
+  onExit({ exitCode: 0 });
+  assert.equal(closed, true);
+  assert.equal(terminal.runningOrStarting(id), false);
+});
+
 test('a WSL terminal starts ConPTY at the latest pane size and keeps the fallback notice', async () => {
   const { promise, resolve } = Promise.withResolvers();
   const calls = [];
@@ -515,6 +567,81 @@ test('workspace names and order survive a layout save', t => {
   assert.deepEqual(loadWorkspace(file).workspace.tabs.map(tab => tab.name), ['Design', 'Build']);
 });
 
+test('a persistent workspace opens when the shell helper cannot start', async t => {
+  const dir = temporary(t);
+  const file = path.join(dir, 'workspace-v1.json');
+  const workspace = freshWorkspace(dir);
+  saveWorkspace(file, workspace);
+  fs.mkdirSync(path.join(dir, 'terminal-host-v1.key'));
+  const handlers = new Map();
+  const window = new EventEmitter();
+  const frame = { url: APP_URL };
+  const owner = Object.assign(new EventEmitter(), { mainFrame: frame, isDestroyed: () => false });
+  window.webContents = owner;
+  const stop = attachWorkspace({
+    ipcMain: { handle: (name, handler) => handlers.set(name, handler), removeHandler: name => handlers.delete(name) },
+    dialog: { showOpenDialog: async () => ({ canceled: true }) },
+    window, userData: dir,
+    sessionRuntime: { node: process.execPath, safeStorage: { isEncryptionAvailable: () => true } }
+  });
+  t.after(() => stop());
+  const event = { sender: owner, senderFrame: frame };
+  assert.deepEqual(await handlers.get('workspace:read')(event), workspace);
+  assert.equal(await handlers.get('workspace:choose')(event), null);
+  const pane = workspace.tabs[0].tree;
+  await assert.rejects(handlers.get('terminal:start')(event, { ...pane, cols: 80, rows: 24 }), /Unsafe session key permissions/);
+  assert.deepEqual(loadWorkspace(file).workspace, workspace);
+});
+
+test('detached panes still need an explicit restart when their helper is gone', async t => {
+  const dir = temporary(t);
+  const file = path.join(dir, 'workspace-v1.json');
+  const layout = freshWorkspace(dir);
+  const first = layout.tabs[0].tree.id;
+  const hiddenTab = freshWorkspace(dir).tabs[0];
+  layout.tabs.push(hiddenTab);
+  saveWorkspace(file, layout);
+
+  let available = [first, hiddenTab.tree.id];
+  let detached = false;
+  t.mock.method(require('../src/session-client.cjs'), 'persistentSessions', () => ({
+    knownIDs: () => [...available, randomUUID()],
+    async list() {
+      if (available === null) throw Error('Session helper unavailable');
+      return available;
+    },
+    async detach() { detached = true; },
+    async shutdown() {}
+  }));
+  function desktop() {
+    const handlers = new Map();
+    const window = new EventEmitter();
+    const frame = { url: APP_URL };
+    const owner = Object.assign(new EventEmitter(), { mainFrame: frame, isDestroyed: () => false });
+    window.webContents = owner;
+    const stop = attachWorkspace({
+      ipcMain: { handle: (name, handler) => handlers.set(name, handler) },
+      window, userData: dir, sessionRuntime: { node: process.execPath }
+    });
+    const event = { sender: owner, senderFrame: frame };
+    return { stop, read: () => handlers.get('workspace:read')(event), save: data => handlers.get('workspace:save')(event, data) };
+  }
+
+  await desktop().stop(true);
+  assert.equal(detached, true);
+  assert.deepEqual(loadWorkspace(file).workspace.retained, [first, hiddenTab.tree.id]);
+
+  available = [first];
+  const relaunch = desktop();
+  assert.deepEqual(await relaunch.read(), { ...layout, resume: [first, hiddenTab.tree.id] });
+  available = null;
+  assert.deepEqual(await relaunch.read(), { ...layout, resume: [first, hiddenTab.tree.id] });
+  relaunch.save({ ...layout, tabs: [layout.tabs[0]], retained: [] });
+  assert.deepEqual(loadWorkspace(file).workspace.retained, [first]);
+  await relaunch.stop(false);
+  assert.deepEqual(loadWorkspace(file).workspace, { ...layout, tabs: [layout.tabs[0]] });
+});
+
 test('only explicit workspace pins survive layout validation', () => {
   const layout = freshWorkspace();
   layout.tabs[0].pinned = true;
@@ -531,4 +658,39 @@ test('Linux retains Bash and sh and rejects Windows PowerShell', { skip: process
   assert.equal(validateWorkspace(workspace, null).tabs[0].tree.profile, 'sh');
   workspace.tabs[0].tree.profile = 'windows-powershell';
   assert.throws(() => validateWorkspace(workspace, null), /Invalid terminal pane/);
+});
+
+test('terminal close counts only distinct running persistent sessions', async t => {
+  const userData = temporary(t);
+  const handlers = new Map();
+  const window = new EventEmitter();
+  const frame = { url: APP_URL };
+  const owner = Object.assign(new EventEmitter(), { mainFrame: frame, isDestroyed: () => false });
+  window.webContents = owner;
+  const first = randomUUID();
+  const second = randomUUID();
+  const exited = randomUUID();
+  const running = new Set([first, second]);
+  const client = require('../src/session-client.cjs');
+  t.mock.method(client, 'persistentSessions', () => ({
+    hasLive: () => running.size > 0,
+    running: id => running.has(id),
+    close: id => running.delete(id),
+    shutdown: () => running.clear()
+  }));
+  const stop = attachWorkspace({
+    ipcMain: { handle: (name, handler) => handlers.set(name, handler) },
+    window, userData, sessionRuntime: {}
+  });
+  t.after(stop);
+
+  const event = { sender: owner, senderFrame: frame };
+  const count = handlers.get('terminal:running-count');
+  assert.throws(() => count({ sender: {}, senderFrame: frame }, [first]), /cannot access/);
+  assert.throws(() => count(event, ['invalid']), /Invalid terminal close request/);
+  assert.equal(count(event, [first, exited, first, second]), 2);
+  assert.equal(count(event, [exited]), 0);
+  assert.deepEqual([...running], [first, second]);
+  handlers.get('terminal:close')(event, first);
+  assert.equal(count(event, [first, second]), 1);
 });

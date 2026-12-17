@@ -95,6 +95,7 @@ function terminalSessions(owner, {
     directory: id => live.get(id)?.directory,
     instance: id => live.get(id),
     running: id => !!live.get(id)?.process,
+    runningOrStarting: id => live.has(id),
     hasLive: () => live.size > 0,
     write(id, value) {
       if (typeof value !== 'string' || value.length > 64 * 1024) return;
@@ -106,6 +107,7 @@ function terminalSessions(owner, {
       entry.process?.resize(cols, rows);
       entry.cols = cols;
       entry.rows = rows;
+      return true;
     },
     close,
     closeAll() {

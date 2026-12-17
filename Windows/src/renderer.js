@@ -15,6 +15,7 @@
 
   const panes = new Map();
   const sessions = new Map();
+  const resumePanes = new Set();
   function shellName(profile) {
     if (api.platform === 'linux') return profile === 'bash' ? 'Bash' : 'System shell';
     if (profile.startsWith('wsl:')) return 'WSL — ' + profile.slice(4);
@@ -46,6 +47,7 @@
     return names;
   }
   let refreshingProfiles = false;
+  let checkingTerminalClose = false;
   const activeTab = () => workspace.tabs.find(tab => tab.id === workspace.active);
   const leaves = tree => tree.id ? [tree] : [...leaves(tree.first), ...leaves(tree.second)];
 
@@ -574,7 +576,7 @@
   }
 
   function fitPane(pane) {
-    if (!pane.element.isConnected || !pane.view.clientWidth || !pane.view.clientHeight) return;
+    if (pane.starting || !pane.element.isConnected || !pane.view.clientWidth || !pane.view.clientHeight) return;
     pane.fit.fit();
     const cols = Math.min(500, pane.terminal.cols);
     const rows = Math.min(300, pane.terminal.rows);
@@ -588,8 +590,11 @@
   function paneStatus(pane, state, message) {
     pane.element.dataset.state = state;
     updateStatuses();
-    pane.status.textContent = message;
-    pane.status.title = message;
+    const detail = pane.historyTruncated
+      ? ['Older scrollback was truncated.', message].filter(Boolean).join(' ')
+      : message;
+    pane.status.textContent = detail;
+    pane.status.title = detail;
     pane.status.classList.toggle('error', state === 'error');
     pane.retry.hidden = state !== 'error' && state !== 'exited';
     pane.usePowerShell.hidden = state !== 'error' || !pane.model.profile.startsWith('wsl:');
@@ -599,25 +604,47 @@
     if (pane.session) return;
     fitPane(pane);
     const id = pane.model.id;
+    const resumeOnly = resumePanes.delete(id);
     pane.session = id;
     pane.cols = Math.min(500, pane.terminal.cols);
     pane.rows = Math.min(300, pane.terminal.rows);
+    const target = { cols: pane.cols, rows: pane.rows };
+    const startup = { output: [], exitCode: null };
+    pane.starting = startup;
     sessions.set(id, pane);
-    paneStatus(pane, 'starting', 'Starting…');
+    pane.historyTruncated = false;
+    const isCurrent = () => sessions.get(id) === pane && pane.starting === startup;
+    paneStatus(pane, 'starting', resumeOnly ? 'Reconnecting…' : 'Starting…');
     pane.terminal.options.disableStdin = true;
     try {
-      const shell = await api.terminal.start({ id, folder: tab.folder, profile: pane.model.profile, cols: pane.cols, rows: pane.rows });
-      if (!shell || pane.session !== id) return;
+      const shell = await api.terminal.start({ id, folder: tab.folder, profile: pane.model.profile, ...target, resumeOnly });
+      if (!isCurrent()) return;
+      if (!shell) throw Error('Terminal closed.');
       if (shell.history) {
         pane.replaying = true;
-        pane.terminal.write(shell.history,()=>{pane.replaying=false;});
+        await terminalReplay.restore(pane.terminal, shell, target, isCurrent);
+        if (!isCurrent()) return;
+        pane.replaying = false;
       }
+      pane.terminal.options.disableStdin = false;
+      // Live output may arrive before the start reply or while xterm parses history.
+      // Parse it at the requested PTY size before fitting to any newer layout.
+      while (isCurrent() && startup.output.length) {
+        const data = startup.output.splice(0).join('');
+        await new Promise(resolve => pane.terminal.write(data, resolve));
+      }
+      if (!isCurrent()) return;
+      pane.starting = null;
       pane.title.textContent = shell.name;
       pane.title.title = shell.name;
-      pane.terminal.options.disableStdin = false;
+      pane.historyTruncated = shell.historyTruncated === true;
+      if (startup.exitCode !== null) return terminalExited(pane, id, startup.exitCode);
       paneStatus(pane, 'running', shell.notice);
+      fitPane(pane);
     } catch (error) {
-      if (pane.session !== id) return;
+      if (!isCurrent()) return;
+      pane.starting = null;
+      pane.replaying = false;
       sessions.delete(id);
       pane.session = null;
       paneStatus(pane, 'error', error.message.replace(/^.*?Error: /, ''));
@@ -628,14 +655,19 @@
     const pane = sessions.get(id);
     if (!pane) return;
     pane.lastActivity = Date.now();
-    pane.feed(data);
+    if (pane.starting) pane.starting.output.push(data);
+    else pane.feed(data);
   });
+  function terminalExited(pane, id, code) {
+    sessions.delete(id);
+    pane.session = null;
+    paneStatus(pane, 'exited', code === -1 ? 'Terminal helper disconnected. Use Restart Shell to reconnect.' : `Shell exited (${code})`);
+  }
   api.terminal.onExit((id, code) => {
     const pane = sessions.get(id);
     if (!pane) return;
-    sessions.delete(id);
-    pane.session = null;
-    paneStatus(pane, 'exited', `Shell exited (${code})`);
+    if (pane.starting) pane.starting.exitCode = code;
+    else terminalExited(pane, id, code);
   });
 
   function markSelected() {
@@ -736,8 +768,11 @@
     pane.usePowerShell.hidden = true;
     header.append(title, paneMessage, pane.retry, pane.usePowerShell, close);
     element.append(header, view);
-    element.addEventListener('focusin', () => selectPane(model.id));
-    element.addEventListener('pointerdown', () => selectPane(model.id));
+    function selectFromPane(event) {
+      if (!close.contains(event.target)) selectPane(model.id);
+    }
+    element.addEventListener('focusin', selectFromPane);
+    element.addEventListener('pointerdown', selectFromPane);
     const owner = () => workspace.tabs.find(tab => leaves(tab.tree).some(item => item.id === model.id));
     const acknowledge = () => {
       const tab = owner();
@@ -841,17 +876,31 @@
     return { id: crypto.randomUUID(), active: tree.id, tree, order: Math.max(-1, ...workspace.tabs.map(t => t.order ?? 0)) + 1 };
   }
 
-  function confirmClose(models, action) {
-    if (!models.some(model => panes.get(model.id)?.session)) return action();
+  async function confirmClose(tab, models, action) {
     const dialog = byId('protect');
-    if (dialog.open) return;
-    dialog.returnValue = '';
-    dialog.onclose = () => { if (dialog.returnValue === 'end') action(); };
-    dialog.showModal();
+    if (checkingTerminalClose || dialog.open) return;
+    const tree = tab.tree;
+    const targets = models.map(({ id }) => ({ id, session: panes.get(id)?.session }));
+    const sessions = targets.map(({ session }) => session).filter(Boolean);
+    const stillCurrent = () => workspace.tabs.includes(tab) && tab.tree === tree &&
+      targets.every(({ id, session }) => !panes.get(id)?.session || panes.get(id).session === session);
+
+    checkingTerminalClose = true;
+    try {
+      const count = sessions.length ? await api.terminal.runningCount(sessions) : 0;
+      if (count === null || !stillCurrent() || document.querySelector('dialog[open]')) return;
+      if (!count) { action(); return; }
+      dialog.querySelector('h2').textContent = count === 1
+        ? 'End this terminal session?' : 'End ' + count + ' terminal sessions?';
+      dialog.returnValue = '';
+      dialog.onclose = () => { if (dialog.returnValue === 'end' && stillCurrent()) action(); };
+      dialog.showModal();
+    } catch (error) { report(error); }
+    finally { checkingTerminalClose = false; }
   }
 
   function closeTab(tab) {
-    confirmClose(leaves(tab.tree), () => removeTab(tab));
+    void confirmClose(tab, leaves(tab.tree), () => removeTab(tab));
   }
 
   function removeTab(tab) {
@@ -870,7 +919,7 @@
   function closePane(id) {
     const tab = activeTab();
     if (tab.tree.id) { closeTab(tab); return; }
-    confirmClose([{ id }], () => removePane(tab, id));
+    void confirmClose(tab, [{ id }], () => removePane(tab, id));
   }
 
   function removePane(tab, id) {
@@ -1044,7 +1093,7 @@
       const pane = panes.get(model.id);
       if (!pane.terminal.element) {
         pane.terminal.open(pane.view);
-        startPane(pane);
+        if (pane.element.dataset.state !== 'error' && pane.element.dataset.state !== 'exited') startPane(pane);
       }
       fitPane(pane);
     }
@@ -1155,6 +1204,7 @@
     setupDesktop();
     setupCommands();
     workspace = data;
+    for (const id of resume ?? []) resumePanes.add(id);
     workspace.tabs.forEach((tab, i) => { tab.order ??= i; });
     setInterval(updateStatuses, 1500);
     setInterval(() => readBranch().catch(report), 15000);

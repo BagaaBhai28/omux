@@ -52,9 +52,9 @@ Strict Mode restores the window when phone input or a transfer needs approval. *
 
 ### Resume running terminals
 
-Choose **Quit and keep sessions** in an installed build. The desktop and phone access stop. A separate local Omux helper owns the terminals until their processes exit. Reopen Omux under the same OS account and profile to reconnect to the original shells and coding agents, including inactive workspaces. The helper holds up to 262,144 characters of recent output per pane in memory. Older output and full-screen application displays may need a redraw.
+Choose **Quit and keep sessions** in an installed build. The desktop and phone access stop. A separate local Omux helper owns the terminals until their processes exit. Reopen Omux under the same OS account and profile to reconnect to the original shells and coding agents, including inactive workspaces. Each helper keeps up to 2,097,152 UTF-16 code units of replay text (at most 4 MiB of text, excluding runtime overhead). It divides that budget equally across open panes, capped at 262,144 units each. At the 16-pane limit each retains its newest 131,072 units. A busy pane discards its own oldest output first. Omux shows a notice when it drops older output. If the previous shell is gone, choose **Restart Shell** to start a new one.
 
-Choose **End sessions and quit** to end the shells, or close an individual pane to stop its shell. End work before upgrading or restarting the operating system. Sessions do not survive a reboot or termination of the helper. Development runs without the bundled runtime use the earlier tray option.
+Choose **End sessions and quit** to end the shells, or close an individual pane to stop its shell. On Windows, the helper exits when the desktop is closed and the final retained shell ends. If a pane reports a helper error, the workspace stays available and **Restart Shell** tries the connection again. End work before upgrading or restarting the operating system. Sessions do not survive a reboot or termination of the helper. Development runs without the bundled runtime use the earlier tray option.
 
 #### Verify that Bash survives an Omux restart on Linux
 
