@@ -340,6 +340,55 @@ test('workspace names and order survive a layout save', t => {
   assert.deepEqual(loadWorkspace(file).workspace.tabs.map(tab => tab.name), ['Design', 'Build']);
 });
 
+test('detached panes still need an explicit restart when their helper is gone', async t => {
+  const dir = temporary(t);
+  const file = path.join(dir, 'workspace-v1.json');
+  const layout = freshWorkspace(dir);
+  const first = layout.tabs[0].tree.id;
+  const hiddenTab = freshWorkspace(dir).tabs[0];
+  layout.tabs.push(hiddenTab);
+  saveWorkspace(file, layout);
+
+  let available = [first, hiddenTab.tree.id];
+  let detached = false;
+  t.mock.method(require('../src/session-client.cjs'), 'persistentSessions', () => ({
+    knownIDs: () => [...available, randomUUID()],
+    async list() {
+      if (available === null) throw Error('Session helper unavailable');
+      return available;
+    },
+    async detach() { detached = true; },
+    async shutdown() {}
+  }));
+  function desktop() {
+    const handlers = new Map();
+    const window = new EventEmitter();
+    const frame = { url: APP_URL };
+    const owner = Object.assign(new EventEmitter(), { mainFrame: frame, isDestroyed: () => false });
+    window.webContents = owner;
+    const stop = attachWorkspace({
+      ipcMain: { handle: (name, handler) => handlers.set(name, handler) },
+      window, userData: dir, sessionRuntime: { node: process.execPath }
+    });
+    const event = { sender: owner, senderFrame: frame };
+    return { stop, read: () => handlers.get('workspace:read')(event), save: data => handlers.get('workspace:save')(event, data) };
+  }
+
+  await desktop().stop(true);
+  assert.equal(detached, true);
+  assert.deepEqual(loadWorkspace(file).workspace.retained, [first, hiddenTab.tree.id]);
+
+  available = [first];
+  const relaunch = desktop();
+  assert.deepEqual(await relaunch.read(), { ...layout, resume: [first, hiddenTab.tree.id] });
+  available = null;
+  assert.deepEqual(await relaunch.read(), { ...layout, resume: [first, hiddenTab.tree.id] });
+  relaunch.save({ ...layout, tabs: [layout.tabs[0]], retained: [] });
+  assert.deepEqual(loadWorkspace(file).workspace.retained, [first]);
+  await relaunch.stop(false);
+  assert.deepEqual(loadWorkspace(file).workspace, { ...layout, tabs: [layout.tabs[0]] });
+});
+
 test('only explicit workspace pins survive layout validation', () => {
   const layout = freshWorkspace();
   layout.tabs[0].pinned = true;

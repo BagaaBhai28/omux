@@ -5,6 +5,8 @@ const crypto = require('node:crypto');
 const {createInterface} = require('node:readline');
 const {terminalSessions} = require('./terminal.cjs');
 
+const MISSING_SESSION = 'The previous shell is no longer running. Use Restart Shell to start a new one.';
+
 const nonce = () => crypto.randomBytes(32).toString('hex');
 function endpoint(secret, platform=process.platform) {
   const name = 'omux-' + crypto.createHash('sha256').update(secret).digest('hex').slice(0,40);
@@ -64,11 +66,12 @@ function serve(secret) {
             if(pane.folder!==folder || pane.profile!==request.profile)
               throw Error('This pane belongs to a different project or shell.');
             await pane.started;
-            if(!terminals.running(id))throw Error('The saved shell exited. Restart the pane.');
+            if(!terminals.running(id))throw Error(MISSING_SESSION);
             pane.client=socket;
             terminals.resize(id,request.cols,request.rows);
             return done({...pane.shell,history:pane.history,resumed:true});
           }
+          if(request.resumeOnly)throw Error(MISSING_SESSION);
           pane={folder,profile:request.profile,client:socket,history:''};
           panes.set(id,pane);
           try {
@@ -138,4 +141,4 @@ function serve(secret) {
   });
 }
 if(require.main===module)process.once('message',serve);
-module.exports={nonce,endpoint,proof,send,read};
+module.exports={nonce,endpoint,proof,send,read,MISSING_SESSION};

@@ -21,7 +21,11 @@ function attachWorkspace({ ipcMain, dialog, window, userData, preview, phoneHost
     stopping = true;
     phone?.stop();
     if (!sessionRuntime) return terminals.closeAll();
-    return detach === true ? terminals.detach() : terminals.shutdown();
+    const previous = workspace.retained ?? [];
+    const retained = detach ? [...previous, ...terminals.knownIDs()] : [];
+    const stopHost = detach ? terminals.detach() : terminals.shutdown();
+    if (!previous.length && !retained.length) return stopHost;
+    return stopHost.finally(() => { workspace = saveWorkspace(file, { ...workspace, retained }); });
   }
 
   const permitted = new Set(workspace.tabs.map(tab => tab.folder).filter(Boolean));
@@ -79,14 +83,18 @@ function attachWorkspace({ ipcMain, dialog, window, userData, preview, phoneHost
       } catch { return { folder, branch: '' }; }
     },
     'workspace:read': () => {
-      const data = recovery ? {...workspace,recovery} : workspace;
+      const { retained = [], ...layout } = workspace;
+      const data = recovery ? {...layout,recovery} : layout;
       if (!sessionRuntime) return data;
-      return terminals.list().then(resume=>({...data,resume}));
+      return terminals.list().then(
+        ids => ({ ...data, resume: [...new Set([...ids, ...retained])] }),
+        () => retained.length ? { ...data, resume: retained } : data
+      );
     },
     'workspace:save': data => {
       if (data?.folder !== workspace.folder) return;
       for (const tab of data.tabs) checked(tab.folder);
-      workspace = saveWorkspace(file, data);
+      workspace = saveWorkspace(file, { ...data, retained: workspace.retained });
     },
     'workspace:open': async () => {
       if (choosingFolder || stopping) return null;
