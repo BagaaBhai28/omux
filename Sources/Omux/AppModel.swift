@@ -203,6 +203,7 @@ final class AppModel {
     var workspaceTemplates: [String: SavedWorkspace] { services.workspaceTemplates }
     private(set) var selectedWorkspaceID: UUID?
     var windowsVisible = true { didSet { scheduleLayoutSave() } }
+    private(set) var sidebarSearchRequest = 0
     var collapsedGroups: Set<String> = [] { didSet { scheduleLayoutSave() } }
     var pinnedGroups: Set<String> = [] { didSet { scheduleLayoutSave() } }
     var filesVisible = false { didSet { scheduleLayoutSave() } }
@@ -707,6 +708,16 @@ final class AppModel {
         if activeBrowser != nil { addressFocusGeneration += 1 }
     }
 
+    func restoreWorkspaceResponder() {
+        if let mirror = active.tmuxMirror {
+            mirror.requestFocus()
+        } else if activeBrowser != nil {
+            focusBrowserAddress()
+        } else {
+            focusGeneration += 1
+        }
+    }
+
     func createBrowserProfile(named name: String) -> BrowserProfile? {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty,
@@ -742,6 +753,11 @@ final class AppModel {
     func showCommandPalette(searchingTerminals: Bool = false) {
         searchesTerminals = searchingTerminals
         showsCommandPalette = true
+    }
+
+    func showSidebarSearch() {
+        if !windowsVisible { windowsVisible = true }
+        sidebarSearchRequest += 1
     }
 
     func findInActiveTab() {

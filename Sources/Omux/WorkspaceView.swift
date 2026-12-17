@@ -106,6 +106,7 @@ struct WorkspaceView: View {
     @ViewState private var receivedPreview: String?
     @ViewState private var sidebarSearch = ""
     @ViewState private var showsSidebarSearch = false
+    @FocusState private var sidebarSearchFocused: Bool
     @ViewState private var sidebarDetails: Workspace?
     @AppStorage("WorkspaceSidebarCompactRows") private var compactSidebar = false
     @AppStorage(WorkspaceShortcuts.defaultsKey) private var storedShortcuts = ""
@@ -277,6 +278,10 @@ struct WorkspaceView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             model.active.refresh()
         }
+        .onChange(of: model.sidebarSearchRequest) {
+            if showsSidebarSearch { sidebarSearchFocused = true }
+            showsSidebarSearch = true
+        }
         .onChange(of: workspace.tmuxMirror != nil) { _, _ in model.scheduleLayoutSave() }
         .task(id: workspace.id) {
             while !Task.isCancelled {
@@ -346,29 +351,9 @@ struct WorkspaceView: View {
     }
 
     private var windowsSidebar: some View {
-        let query = sidebarSearch.trimmingCharacters(in: .whitespacesAndNewlines)
-        let indexed = Array(model.workspaces.enumerated()).filter { item in
-            let workspace = item.element
-            if !query.isEmpty {
-                let fields = [workspace.title, workspace.note, workspace.group, workspace.sidebarFolder.path, workspace.sidebarBranch ?? ""]
-                guard fields.contains(where: { $0.localizedCaseInsensitiveContains(query) }) else { return false }
-            }
-            guard model.sidebarMode == .attention else { return true }
-            return model.terminalAlerts.contains(where: { $0.workspaceID == item.element.id })
-                || workspace.sidebar.log.first.map { $0.level == .error || $0.level == .warning } == true
-                || item.element.tree.panes.flatMap(\.tabs).contains { tab in
-                    if case .terminal(let terminal) = tab.content {
-                        return terminal.activity == .blocked || terminal.activity == .error
-                    }
-                    return false
-                }
-        }
-        let pinnedWorkspaces = indexed.filter { $0.element.isPinned }
-        let unpinnedWorkspaces = indexed.filter { !$0.element.isPinned }
-        let groups = Dictionary(grouping: unpinnedWorkspaces, by: { model.sidebarMode == .groups ? $0.element.group : "" })
-        let groupOrder = unpinnedWorkspaces.map { model.sidebarMode == .groups ? $0.element.group : "" }.reduce(into: [String]()) { names, group in
-            if !names.contains(group) { names.append(group) }
-        }
+        let contents = WorkspaceSidebarContents(workspaces: model.workspaces, search: sidebarSearch,
+                                                mode: model.sidebarMode, pinnedGroups: model.pinnedGroups,
+                                                alertWorkspaceIDs: Set(model.terminalAlerts.map(\.workspaceID)))
         return VStack(spacing: 0) {
             HStack {
                 Text("Windows").font(.system(size: 13, weight: .semibold)).accessibilityAddTraits(.isHeader)
@@ -379,8 +364,8 @@ struct WorkspaceView: View {
                     }
                     Toggle("Compact Rows", isOn: $compactSidebar)
                     Button(showsSidebarSearch ? "Hide Search" : "Search Workspaces") {
-                        showsSidebarSearch.toggle()
-                        if !showsSidebarSearch { sidebarSearch = "" }
+                        if showsSidebarSearch { closeSidebarSearch() }
+                        else { model.showSidebarSearch() }
                     }
                 } label: {
                     Image(systemName: "line.3.horizontal.decrease").accessibilityLabel("Sidebar View")
@@ -405,17 +390,25 @@ struct WorkspaceView: View {
             .help("Browse tasks, decisions and initiatives")
             if showsSidebarSearch {
                 TextField("Filter workspaces", text: $sidebarSearch)
+                    .focused($sidebarSearchFocused)
+                    .onAppear { sidebarSearchFocused = true }
+                    .onExitCommand { closeSidebarSearch() }
+                    .onSubmit {
+                        if let firstMatch = contents.firstSearchMatch {
+                            closeSidebarSearch(selecting: firstMatch)
+                        }
+                    }
                     .padding(.horizontal, 10).padding(.bottom, 8)
             }
 
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(spacing: 3) {
-                        if indexed.isEmpty {
-                            Text(query.isEmpty ? "No workspaces need attention." : "No matching workspaces.").font(.caption)
+                        if contents.isEmpty {
+                            Text(contents.query.isEmpty ? "No workspaces need attention." : "No matching workspaces.").font(.caption)
                                 .foregroundStyle(Palette.muted).padding(8)
                         }
-                        if !pinnedWorkspaces.isEmpty {
+                        if !contents.pinned.isEmpty {
                             Text("Pinned")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(Palette.muted)
@@ -423,19 +416,18 @@ struct WorkspaceView: View {
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
                                 .accessibilityAddTraits(.isHeader)
-                            ForEach(pinnedWorkspaces, id: \.element.id) { index, workspace in
+                            ForEach(contents.pinned, id: \.element.id) { index, workspace in
                                 windowRow(workspace, shortcutNumber: index < 9 ? index + 1 : nil)
                                     .id(workspace.id)
                             }
-                            if !unpinnedWorkspaces.isEmpty { Divider().padding(.vertical, 4) }
+                            if !contents.groups.isEmpty { Divider().padding(.vertical, 4) }
                         }
-                        let pinned = groupOrder.filter { model.pinnedGroups.contains($0) }
-                        ForEach(pinned + groupOrder.filter { !model.pinnedGroups.contains($0) }, id: \.self) { group in
+                        ForEach(contents.orderedGroups, id: \.self) { group in
                             if !group.isEmpty {
                                 workspaceGroupButton(group)
                             }
-                            if !query.isEmpty || !model.collapsedGroups.contains(group) {
-                                ForEach(groups[group] ?? [], id: \.element.id) { index, workspace in
+                            if !contents.query.isEmpty || !model.collapsedGroups.contains(group) {
+                                ForEach(contents.groups[group] ?? [], id: \.element.id) { index, workspace in
                                     windowRow(workspace, shortcutNumber: index < 9 ? index + 1 : nil)
                                         .id(workspace.id)
                                 }
@@ -451,6 +443,17 @@ struct WorkspaceView: View {
             }
         }
         .background(Palette.sidebar)
+    }
+
+    private func closeSidebarSearch(selecting workspace: Workspace? = nil) {
+        sidebarSearchFocused = false
+        showsSidebarSearch = false
+        sidebarSearch = ""
+        if let workspace {
+            model.select(workspace)
+        } else {
+            model.restoreWorkspaceResponder()
+        }
     }
 
     private func workspaceGroupButton(_ group: String) -> some View {
