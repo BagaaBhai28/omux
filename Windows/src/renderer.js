@@ -15,6 +15,7 @@
 
   const panes = new Map();
   const sessions = new Map();
+  const resumePanes = new Set();
   function shellName(profile) {
     if (api.platform === 'linux') return profile === 'bash' ? 'Bash' : 'System shell';
     if (profile.startsWith('wsl:')) return 'WSL — ' + profile.slice(4);
@@ -600,14 +601,15 @@
     if (pane.session) return;
     fitPane(pane);
     const id = pane.model.id;
+    const resumeOnly = resumePanes.delete(id);
     pane.session = id;
     pane.cols = Math.min(500, pane.terminal.cols);
     pane.rows = Math.min(300, pane.terminal.rows);
     sessions.set(id, pane);
-    paneStatus(pane, 'starting', 'Starting…');
+    paneStatus(pane, 'starting', resumeOnly ? 'Reconnecting…' : 'Starting…');
     pane.terminal.options.disableStdin = true;
     try {
-      const shell = await api.terminal.start({ id, folder: tab.folder, profile: pane.model.profile, cols: pane.cols, rows: pane.rows });
+      const shell = await api.terminal.start({ id, folder: tab.folder, profile: pane.model.profile, cols: pane.cols, rows: pane.rows, resumeOnly });
       if (!shell || pane.session !== id) return;
       if (shell.history) {
         pane.replaying = true;
@@ -636,7 +638,7 @@
     if (!pane) return;
     sessions.delete(id);
     pane.session = null;
-    paneStatus(pane, 'exited', `Shell exited (${code})`);
+    paneStatus(pane, 'exited', code === -1 ? 'Terminal helper disconnected. Use Restart Shell to reconnect.' : `Shell exited (${code})`);
   });
 
   function markSelected() {
@@ -1062,7 +1064,7 @@
       const pane = panes.get(model.id);
       if (!pane.terminal.element) {
         pane.terminal.open(pane.view);
-        startPane(pane);
+        if (pane.element.dataset.state !== 'error' && pane.element.dataset.state !== 'exited') startPane(pane);
       }
       fitPane(pane);
     }
@@ -1173,6 +1175,7 @@
     setupDesktop();
     setupCommands();
     workspace = data;
+    for (const id of resume ?? []) resumePanes.add(id);
     workspace.tabs.forEach((tab, i) => { tab.order ??= i; });
     setInterval(updateStatuses, 1500);
     setInterval(() => readBranch().catch(report), 15000);

@@ -3,7 +3,7 @@ const fs=require('node:fs');
 const net=require('node:net');
 const path=require('node:path');
 const {fork}=require('node:child_process');
-const {nonce,endpoint,proof,send,read}=require('./session-host.cjs');
+const {nonce,endpoint,proof,send,read,MISSING_SESSION}=require('./session-host.cjs');
 const {createWSLProfiles}=require('./wsl.cjs');
 
 function sessionKey(file,safeStorage){
@@ -119,9 +119,18 @@ function persistentSessions(owner,{userData,node,safeStorage}){
       const {id}=request;
       if(live.get(id))throw Error('Pane already attached.');
       live.set(id,{directory:folder||require('node:os').homedir()});
-      try{return await call('start',{id,request,folder});}
+      try{
+        const shell=await call('start',{id,request,folder});
+        if(request.resumeOnly && !shell?.resumed){
+          // An already running helper may predate the resume-only request.
+          send(connection,{op:'close',id});
+          throw Error(MISSING_SESSION);
+        }
+        return shell;
+      }
       catch(error){live.delete(id);throw error;}
     },
+    knownIDs:()=>[...live.keys()],
     directory:id=>live.get(id)?.directory,
     instance:id=>live.get(id),
     running:id=>!!live.get(id),

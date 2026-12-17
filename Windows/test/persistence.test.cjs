@@ -26,9 +26,12 @@ async function client(mode,dir,id){
   const ids=await host.list();
   const request={id,profile,cols:100,rows:32};
   try{
-    if(mode==='first'||mode==='profile-start')assert.deepEqual(ids,[]);
-    else assert.deepEqual(ids,[id]);
-    const shell=await host.start(request,dir);
+    if(mode==='first'||mode==='profile-start'){
+      assert.deepEqual(ids,[]);
+      await assert.rejects(host.start({...request,resumeOnly:true},dir),/previous shell is no longer running/);
+      assert.deepEqual(await host.list(),[]);
+    }else assert.deepEqual(ids,[id]);
+    const shell=await host.start({...request,resumeOnly:mode==='second'},dir);
     if(mode==='profile-start')await host.detach();
     else if(mode==='first'){
       host.write(id,windows?'set OMUX_KEEP=kept\rnode job.cjs\r':'export OMUX_KEEP=kept; echo $$ > shell.pid; node job.cjs\r');

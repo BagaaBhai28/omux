@@ -32,7 +32,11 @@ function attachWorkspace({ ipcMain, dialog, window, userData, preview, phoneHost
     stopping = true;
     phone?.stop();
     if (!sessionRuntime) return terminals.closeAll();
-    return detach === true ? terminals.detach() : terminals.shutdown();
+    const previous = workspace.retained ?? [];
+    const retained = detach === true ? [...previous, ...terminals.knownIDs()] : [];
+    const stopHost = detach === true ? terminals.detach() : terminals.shutdown();
+    if (!previous.length && !retained.length) return stopHost;
+    return stopHost.finally(() => { workspace = saveWorkspace(file, { ...workspace, retained }); });
   }
 
   const permitted = new Set(workspace.tabs.map(tab => tab.folder).filter(Boolean));
@@ -90,16 +94,18 @@ function attachWorkspace({ ipcMain, dialog, window, userData, preview, phoneHost
       } catch { return { folder, branch: '' }; }
     },
     'workspace:read': () => {
-      const data = recovery ? {...workspace,recovery} : workspace;
-      if (!sessionRuntime) return data;
-      // Keep the saved workspace usable if the helper fails. A pane can retry
-      // through terminal:start, which shows the failure in its existing status.
-      return terminals.list().then(resume => ({ ...data, resume }), () => data);
+      const { retained = [], ...layout } = workspace;
+      const data = recovery ? {...layout,recovery} : layout;
+      if (!sessionRuntime) return recovery ? {...workspace,recovery} : workspace;
+      return terminals.list().then(
+        ids => ({ ...data, resume: [...new Set([...ids, ...retained])] }),
+        () => retained.length ? { ...data, resume: retained } : data
+      );
     },
     'workspace:save': data => {
       if (data?.folder !== workspace.folder) return;
       for (const tab of data.tabs) checked(tab.folder);
-      workspace = saveWorkspace(file, data);
+      workspace = saveWorkspace(file, { ...data, retained: workspace.retained });
     },
     'workspace:open': async () => {
       if (choosingFolder || stopping) return null;
