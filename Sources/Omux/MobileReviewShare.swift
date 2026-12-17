@@ -12,10 +12,14 @@ struct MobileReviewShare: View {
         let host = model.mobileAccess
         HStack {
             Button("Share with phone…") { confirming = true }.disabled(content.isEmpty)
-            if host.hasReview(workspace, kind: kind) {
+            if let captured = host.reviewCapturedAt(workspace, kind: kind) {
+                Text("Shared at \(captured.formatted(date: .omitted, time: .standard))")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 Button("Stop sharing") { host.clearReview(workspace, kind: kind) }
+            } else {
+                Text("Not shared").font(.caption).foregroundStyle(.secondary)
             }
-
         }
         .alert("Could not share snapshot", isPresented: $failure) {
             Button("OK") {}

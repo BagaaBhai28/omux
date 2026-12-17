@@ -15,7 +15,15 @@ public final class RemoteTerminalClient {
     public private(set) var isViewOnly = true
     public var onDisconnect: ((any Error) -> Void)?
 
-    public init() {}
+    public init() { dropResponse = nil }
+
+    // Allow the loopback harness to reconnect with the same device identity
+    // and simulate transport loss before a response reaches its caller.
+    private let dropResponse: (() -> Bool)?
+    init(deviceKey: P256.Signing.PrivateKey, dropResponse: (() -> Bool)? = nil) {
+        self.deviceKey = deviceKey
+        self.dropResponse = dropResponse
+    }
 
     @discardableResult
     public func connect(to pairing: SessionPairing, onPairingCode: (String) -> Void = { _ in }) async throws -> SessionPairing {
@@ -116,6 +124,10 @@ public final class RemoteTerminalClient {
         peer.onFrame = { [weak self] data in
             guard let self else { return }
             do {
+                if self.dropResponse?() == true {
+                    self.disconnect()
+                    return
+                }
                 let reply = try JSONDecoder().decode(RemoteReply.self, from: data)
                 let request = self.pending.removeValue(forKey: reply.id)
                 self.timeouts.removeValue(forKey: reply.id)?.cancel()

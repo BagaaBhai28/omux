@@ -26,6 +26,19 @@ function read(socket, callback) {
     try { callback(JSON.parse(line)); } catch { socket.destroy(); }
   });
 }
+// Divide the replay budget equally. Copy trimmed tails so a short slice
+// cannot keep an entire, potentially very large, output chunk alive.
+const REPLAY_UNITS = 2 * 1024 * 1024;
+function trimReplay(panes) {
+  const limit = Math.min(262144, Math.floor(REPLAY_UNITS / panes.size));
+  for (const pane of panes.values()) {
+    if (pane.history.length <= limit) continue;
+    let start = pane.history.length - limit;
+    if (/[\uDC00-\uDFFF]/.test(pane.history[start])) start++;
+    pane.history = Buffer.from(pane.history.slice(start), 'utf16le').toString('utf16le');
+  }
+}
+
 function serve(secret) {
   let client, idle;
   const panes = new Map();
@@ -43,7 +56,8 @@ function serve(secret) {
       const pane=panes.get(id);
       if(!pane)return;
       if(event==='terminal:output'){
-        pane.history=(pane.history+data).slice(-262144);
+        pane.history+=data;
+        trimReplay(panes);
       }else{
         panes.delete(id);
         checkIdle();
@@ -75,6 +89,7 @@ function serve(secret) {
             pane.started=terminals.start({...request,id},folder);
             pane.shell=await pane.started;
             if(!pane.shell)throw Error('Terminal closed.');
+            trimReplay(panes);
             return done(pane.shell);
           } catch(error){
             if(panes.get(id)===pane)panes.delete(id);
@@ -95,7 +110,13 @@ function serve(secret) {
           return;
         }
         case 'end': panes.clear();await terminals.closeAll();return done(true);
-        case 'detach': done(true);socket.end();return;
+        case 'detach':
+          client=null;
+          for(const pane of panes.values())pane.client=null;
+          checkIdle(true);
+          done(true);
+          socket.end();
+          return;
         default: socket.destroy();
       }
     } catch(error){send(socket,{seq,error:error.message});}
@@ -122,8 +143,11 @@ function serve(secret) {
         hello=msg.hello;
         return send(socket,{challenge,proof:proof(secret,'host',hello)});
       }
-      if(!hello || msg.proof!==proof(secret,'desktop',challenge) || (client && !client.destroyed))
+      if(!hello || msg.proof!==proof(secret,'desktop',challenge))
         return socket.destroy();
+      if(client && !client.destroyed) {
+        return socket.end(JSON.stringify({busy:true})+'\n');
+      }
       authorized=true;
       client=socket;
       clearTimeout(deadline);
@@ -138,4 +162,4 @@ function serve(secret) {
   });
 }
 if(require.main===module)process.once('message',serve);
-module.exports={nonce,endpoint,proof,send,read};
+module.exports={nonce,endpoint,proof,send,read,trimReplay,REPLAY_UNITS};

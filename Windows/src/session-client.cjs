@@ -64,6 +64,10 @@ function persistentSessions(owner,{userData,node,safeStorage}){
           verified=true;
           return send(socket,{proof:proof(secret,'desktop',msg.challenge)});
         }
+        if(msg.busy){
+          reject(Error('Another desktop controls these sessions. Disconnect it and retry.'));
+          return socket.destroy();
+        }
         if(msg.ready){
           connection=socket;socket.setTimeout(0);resolve(socket);return;
         }
@@ -114,11 +118,12 @@ function persistentSessions(owner,{userData,node,safeStorage}){
     async start(request,folder){
       const {id}=request;
       if(live.get(id))throw Error('Pane already attached.');
-      live.set(id,folder||require('node:os').homedir());
+      live.set(id,{directory:folder||require('node:os').homedir()});
       try{return await call('start',{id,request,folder});}
       catch(error){live.delete(id);throw error;}
     },
-    directory:id=>live.get(id),
+    directory:id=>live.get(id)?.directory,
+    instance:id=>live.get(id),
     running:id=>!!live.get(id),
     hasLive:()=>live.size>0,
     write(id,data){send(connection,{op:'write',id,data});},
