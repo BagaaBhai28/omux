@@ -1,6 +1,6 @@
 const path = require('node:path');
 const { APP_URL } = require('./assets.cjs');
-const { freshWorkspace, loadWorkspace, saveWorkspace } = require('./workspace.cjs');
+const { MAX_PANES, isID, freshWorkspace, loadWorkspace, saveWorkspace } = require('./workspace.cjs');
 const { isDirectory, terminalSessions } = require('./terminal.cjs');
 
 function attachWorkspace({ ipcMain, dialog, window, userData, preview, phoneHost, updates, sessionRuntime }) {
@@ -17,6 +17,7 @@ function attachWorkspace({ ipcMain, dialog, window, userData, preview, phoneHost
   const terminals = sessionRuntime
     ? require('./session-client.cjs').persistentSessions(output,{userData,...sessionRuntime})
     : terminalSessions(output);
+  const needsCloseConfirmation = sessionRuntime ? terminals.running : terminals.runningOrStarting;
   const file = path.join(userData, 'workspace-v1.json');
   let { workspace, recovery } = loadWorkspace(file);
   const phone = phoneHost?.({ window, dialog, userData, terminals, folder: id => terminals.directory(id) ?? workspace.folder ?? require('node:os').homedir() });
@@ -149,6 +150,13 @@ function attachWorkspace({ ipcMain, dialog, window, userData, preview, phoneHost
     },
     'terminal:write': (id, value) => terminals.write(id, value),
     'terminal:resize': (id, cols, rows) => terminals.resize(id, cols, rows),
+    'terminal:running-count': ids => {
+      if (!Array.isArray(ids) || ids.length > MAX_PANES || !ids.every(isID)) {
+        throw new Error('Invalid terminal close request.');
+      }
+      if (stopping || choosingFolder || owner.isDestroyed()) return null;
+      return new Set(ids.filter(needsCloseConfirmation)).size;
+    },
     'terminal:close': id => { phone?.forgetTerminal(id); terminals.close(id); }
   };
   for (const [channel, handler] of Object.entries(handlers)) {
