@@ -50,10 +50,10 @@ async function verifyLocalPreview(window) {
   try {
     const port = await start();
     await window.webContents.executeJavaScript("document.querySelector('#show-preview').click()");
-    await submit(window, 'localhost:' + port);
+    await submit(window, String(port));
     await waitFor(window, 'ready');
     assert.equal(await window.webContents.executeJavaScript("document.querySelector('#preview-url').value"),
-      'http://localhost:' + port + '/', 'The address field shows the normalized URL.');
+      'http://localhost:' + port + '/', 'A port by itself opens and displays the normalized localhost URL.');
     const view = window.contentView.children.find(child => !originalChildren.has(child));
     assert.ok(view?.webContents, 'The native window has a separate preview view.');
     const surface = await window.webContents.executeJavaScript(`(() => {

@@ -12,11 +12,13 @@ function resolveShell(profile, env = process.env, exists = fs.existsSync) {
   }
   const systemRoot = env.SystemRoot || 'C:\\Windows';
   if (profile === 'cmd') {
-    return { name: 'Command Prompt', file: path.win32.join(systemRoot, 'System32', 'cmd.exe'), args: ['/d'] };
+    const file = path.win32.join(systemRoot, 'System32', 'cmd.exe');
+    if (!exists(file)) throw new Error('Windows could not find cmd.exe. Restore Command Prompt, then choose Restart Shell.');
+    return { name: 'Command Prompt', file, args: ['/d'] };
   }
   const programFiles = env.ProgramW6432 || env.ProgramFiles || 'C:\\Program Files';
   const pwsh = path.win32.join(programFiles, 'PowerShell', '7', 'pwsh.exe');
-  if (exists(pwsh)) return { name: 'PowerShell 7', file: pwsh, args: ['-NoLogo'] };
+  if (profile === 'powershell' && exists(pwsh)) return { name: 'PowerShell 7', file: pwsh, args: ['-NoLogo'] };
   return {
     name: 'Windows PowerShell',
     file: path.win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
@@ -93,6 +95,7 @@ function terminalSessions(owner, {
     directory: id => live.get(id)?.directory,
     instance: id => live.get(id),
     running: id => !!live.get(id)?.process,
+    runningOrStarting: id => live.has(id),
     hasLive: () => live.size > 0,
     write(id, value) {
       if (typeof value !== 'string' || value.length > 64 * 1024) return;
@@ -104,6 +107,7 @@ function terminalSessions(owner, {
       entry.process?.resize(cols, rows);
       entry.cols = cols;
       entry.rows = rows;
+      return true;
     },
     close,
     closeAll() {

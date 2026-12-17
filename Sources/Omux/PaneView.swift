@@ -283,8 +283,11 @@ struct NativeSurface: NSViewRepresentable {
     }
 
     func updateNSView(_ host: Host, context: Context) {
-        if host.content !== view || view.superview !== host { host.install(view) }
-        if let terminal = view as? ShellView { terminal.onFocus = onFocus }
+        // An outgoing host can still update after its replacement attaches the same view.
+        if host.content !== view { host.install(view) }
+        if view.superview === host, let terminal = view as? ShellView {
+            terminal.onFocus = onFocus
+        }
         host.requestFocus(focus)
     }
 

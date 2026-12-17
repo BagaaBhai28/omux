@@ -227,8 +227,15 @@ public final class SessionHub {
             visible.supportsAttachments = true
             visible.uploadLimitBytes = RemoteAttachment.fileLimit
         }
+        if !visible.isRunning {
+            visible.activity = nil
+            visible.attentionID = nil
+            visible.codexAction = nil
+            visible.requiresMacReview = nil
+            return visible
+        }
         if info.activity == .blocked, let id = info.attentionID,
-           receipts.contains(where: { $0.terminal == info.id && $0.attention == id }) {
+            receipts.contains(where: { $0.terminal == info.id && $0.attention == id }) {
             visible.attentionID = nil
             visible.activity = .working
         }

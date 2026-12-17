@@ -55,7 +55,7 @@ final class TerminalClient implements Closeable {
     private OutputStream output;
 
     record Terminal(String id, String title, String directory, boolean running,
-                    String codexAction, boolean requiresMacReview) {}
+                    String codexAction, boolean requiresMacReview, String attention, String grant) {}
 
     Pairing connect(Pairing pairing) throws IOException, JSONException {
         return connect(pairing, code -> {});
@@ -152,14 +152,16 @@ final class TerminalClient implements Closeable {
     }
 
     List<Terminal> sessions() throws IOException, JSONException {
-        JSONArray items = request("list", null, null).getJSONArray("sessions");
+        JSONObject list = request("list", null, null);
+        JSONArray items = list.getJSONArray("sessions");
         List<Terminal> terminals = new ArrayList<>(items.length());
         for (int index = 0; index < items.length(); index++) {
             JSONObject item = items.getJSONObject(index);
             String title = item.getString("title");
             terminals.add(new Terminal(item.getString("id"), title.isEmpty() ? "Terminal" : title,
                     item.getString("directory"), item.getBoolean("isRunning"),
-                    item.optString("codexAction", ""), item.optBoolean("requiresMacReview")));
+                    item.optString("codexAction", ""), item.optBoolean("requiresMacReview"),
+                    item.optString("attentionID", null), list.optString("trustedSession", null)));
         }
         return terminals;
     }
@@ -176,18 +178,24 @@ final class TerminalClient implements Closeable {
         return screen.toString();
     }
 
-    void send(String id, String value) throws IOException, JSONException {
+    void send(String id, String value, String attention, String grant) throws IOException, JSONException {
         byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
         if (bytes.length == 0 || bytes.length > 65_536) {
             throw new Rejected("Terminal input must be between 1 and 65,536 bytes.");
         }
-        request("input", id, Base64.getEncoder().encodeToString(bytes));
+        request("input", id, Base64.getEncoder().encodeToString(bytes), attention, grant);
     }
 
     private JSONObject request(String operation, String sessionId, String bytes) throws IOException, JSONException {
+        return request(operation, sessionId, bytes, null, null);
+    }
+
+    private JSONObject request(String operation, String sessionId, String bytes, String attention, String grant)
+            throws IOException, JSONException {
         String id = UUID.randomUUID().toString();
         JSONObject request = new JSONObject().put("id", id).put("operation", operation)
-                .put("sessionID", sessionId).put("bytes", bytes);
+                .put("sessionID", sessionId).put("bytes", bytes)
+                .put("attentionID", attention).put("trustedSession", grant);
         output.write((request + "\n").getBytes(StandardCharsets.UTF_8));
         output.flush();
 

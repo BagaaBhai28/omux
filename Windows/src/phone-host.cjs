@@ -29,6 +29,37 @@ function phoneHost({window,dialog,userData,terminals,folder}, runtime=require('e
   const trust=require('./mobile-review.cjs').timedAccess();
   const gate = require('./mobile-review.cjs').approvalGate(window, dialog);
   const reviews = new Map();
+  const codex = new Map();
+  const prompt = id => codex.get(id)?.status.snapshot() ?? {};
+  function forgetTerminal(id) {
+    codex.get(id)?.parser.dispose();
+    codex.delete(id);
+  }
+  function clearTerminals() {
+    for (const id of codex.keys()) forgetTerminal(id);
+  }
+  function observeOutput(id, data) {
+    let entry = codex.get(id);
+    if (!entry) {
+      if (!/[\x1b\x9d]/.test(data)) return;
+      const {Terminal} = app.isPackaged ? require('./xterm.js') : require('@xterm/xterm');
+      const parser = new Terminal({rows:2, cols:80, scrollback:0});
+      const status = require('./mobile-review.cjs').codexStatus();
+      parser.parser.registerOscHandler(7501, value => {
+        if (value.length <= 120) status.update('status',value);
+        return true;
+      });
+      parser.onTitleChange(title => status.update('title',title.slice(0,120)));
+      entry = {status,parser,pending:0};
+      codex.set(id,entry);
+    }
+    // Never authorize a write against the previous prompt while xterm catches up.
+    entry.pending++;
+    return new Promise(resolve => entry.parser.write(data, () => {
+      entry.pending--;
+      resolve();
+    }));
+  }
   let expiry;
   function unshare() {
     clearTimeout(expiry);
@@ -65,7 +96,7 @@ function phoneHost({window,dialog,userData,terminals,folder}, runtime=require('e
   }
   async function request(connection,req) {
     if(!auth.authorized()) return {error:'Sign in to Omnix on the desktop.'};
-    const sessions=snapshots.filter(s=>terminals.running(s.id));
+    const sessions=snapshots.filter(s=>terminals.running(s.id)).map(s=>({...s,...prompt(s.id)}));
     if(req.operation==='list') return {
       trustedSession:trust.active()?.id,
       sessions:sessions.map(({lines,scrollback,profile,...info})=>info),
@@ -73,9 +104,25 @@ function phoneHost({window,dialog,userData,terminals,folder}, runtime=require('e
     };
     if(req.operation==='previewOpen' && grant && grant.until>Date.now() && req.previewPort===grant.port)
       return {forward:grant};
-    const current=sessions.find(s=>s.id===req.sessionID);
+    // Foundation serializes UUIDs in uppercase. Match the original pane ID
+    // and the UUIDs issued by this host before checking the current prompt.
+    const current=sessions.find(s=>typeof req.sessionID==='string' &&
+      s.id.toLowerCase()===req.sessionID.toLowerCase());
+    if (typeof req.attentionID === 'string') req.attentionID = req.attentionID.toLowerCase();
+    if (typeof req.trustedSession === 'string') req.trustedSession = req.trustedSession.toLowerCase();
+    if (req.operation === 'attachmentCancel') {
+      files.discard(connection);
+      return {};
+    }
     if(!current) return {error:'Terminal unavailable'};
-    if(req.operation==='screen') return {screen:{lines:current.lines,scrollback:current.scrollback}};
+    if (current.requiresMacReview || (req.operation !== 'screen' && codex.get(current.id)?.pending)) {
+      if (req.operation?.startsWith('attachment')) files.discard(connection);
+      return {error:current.requiresMacReview ? 'Review this request on the desktop.' : 'Terminal updating. Retry shortly.'};
+    }
+    if(req.operation==='screen') {
+      const {lines,scrollback,profile,...session}=current;
+      return {screen:{session,sequence:0,lines,scrollback}};
+    }
     if(req.operation==='reviewSnapshot'){
       const key=current.workspaceID+'/'+req.reviewKind;
       const review=reviews.get(key);
@@ -107,6 +154,7 @@ function phoneHost({window,dialog,userData,terminals,folder}, runtime=require('e
       if (!trust.permits(req,current) && !await gate.ask(connection, detail))
         return {error:'Desktop approval denied or expired.'};
       if (!target || terminals.instance(current.id) !== target || worker !== source || !paired || viewOnly || !auth.authorized() || !terminals.running(current.id)
+          || codex.get(current.id)?.pending || prompt(current.id).attentionID !== current.attentionID
           || !snapshots.some(s=>s.id===current.id && s.directory===current.directory && s.workspaceID===current.workspaceID))
         return {error:'Desktop approval denied or expired.'};
     }
@@ -180,9 +228,10 @@ function phoneHost({window,dialog,userData,terminals,folder}, runtime=require('e
   powerMonitor.on('lock-screen',lock);
   powerMonitor.on('suspend',lock);
   return {
+    observeOutput, forgetTerminal,
     callback:auth.callback,finish:auth.finish,
-    stop(){powerMonitor.off('lock-screen',lock);powerMonitor.off('suspend',lock);auth.stop();stop();},
-    reset:()=>stop(),
+    stop(){powerMonitor.off('lock-screen',lock);powerMonitor.off('suspend',lock);auth.stop();stop();clearTerminals();},
+    reset(){stop();clearTerminals();},
     async action(op,arg) {
       switch(op) {
         case 'work': return auth.work(arg);

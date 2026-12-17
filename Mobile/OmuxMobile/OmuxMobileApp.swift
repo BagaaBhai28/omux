@@ -474,6 +474,9 @@ private struct TerminalDetail: View {
             }
             ScrollView(.horizontal) {
                 HStack {
+                    if terminal?.codexAction == .question {
+                        terminalKey("Queued questions", "\u{1B}[1;2D")
+                    }
                     terminalKey("Return", "\r")
                     terminalKey("Ctrl-C", "\u{03}")
                     terminalKey("Esc", "\u{1B}")

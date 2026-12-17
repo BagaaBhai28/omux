@@ -150,8 +150,12 @@ final class TmuxMirror {
     func focus(_ id: String) {
         guard current?.layout.panes.contains(where: { $0.id == id }) == true, focusedPane != id else { return }
         focusedPane = id
-        focusGeneration += 1
+        requestFocus()
         send("select-pane -t \(id)")
+    }
+
+    func requestFocus() {
+        focusGeneration += 1
     }
 
     func split(_ direction: SplitDirection) {

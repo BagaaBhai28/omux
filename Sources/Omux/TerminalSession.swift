@@ -466,6 +466,10 @@ final class TerminalSession: Identifiable, @preconcurrency LocalProcessTerminalV
     func send(_ bytes: Data) {
         guard isRunning, !closed else { return }
         view.send(data: Array(bytes)[...])
+        if activity == .blocked, codexAction == nil, !agentPermissionPending,
+           bytes.contains(0x0D) || bytes.contains(0x0A) {
+            reportActivity(.working)
+        }
     }
 
     func reportAgentEvent(_ event: AgentHookEvent) {
@@ -646,6 +650,7 @@ final class TerminalSession: Identifiable, @preconcurrency LocalProcessTerminalV
         codexProgramActivity = nil
         codexProgramAction = nil
         codexTitleRequiresAction = false
+        agentPermissionPending = false
         attentionID = nil
         self.exitCode = exitCode
         hub.update(info)

@@ -50,21 +50,8 @@ struct GitDiffView: View {
         (try? JSONDecoder().decode([Note].self, from: storedNotes)) ?? []
     }
 
-    enum Scope: String, CaseIterable, Identifiable, Sendable {
-        case unstaged = "Unstaged"
-        case staged = "Staged"
-        case untracked = "Untracked"
-        var id: Self { self }
-    }
-
-    struct Diff: Sendable {
-        let text: String
-        let truncated: Bool
-    }
-
-    private struct GitFailure: LocalizedError {
-        let errorDescription: String?
-    }
+    typealias Scope = GitDiffLoader.Scope
+    typealias Diff = GitDiffLoader.Diff
 
     var body: some View {
         VStack(spacing: 0) {
@@ -307,7 +294,10 @@ struct GitDiffView: View {
             Divider()
             HStack {
                 MobileReviewShare(model: model, workspace: request.workspaceID, kind: "Changes", content: [[scope.rawValue, lines[visible].joined(separator: "\n"), diff.truncated ? "Partial" : ""]])
-                if diff.truncated { Text("First 256 KB").foregroundStyle(Palette.muted) }
+                if diff.truncated {
+                    Text(scope == .untracked ? "Preview truncated (256 KB limit)." : "Showing the first 256 KB.")
+                        .foregroundStyle(Palette.muted)
+                }
                 Spacer()
                 if !notes.isEmpty {
                     Button("Copy Review") {
@@ -331,87 +321,8 @@ struct GitDiffView: View {
         return Palette.text
     }
 
-    private nonisolated static func additions(_ names: Data, in folder: URL, limit: Int, truncated: Bool) throws -> Diff {
-        let root = open(folder.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
-        guard root >= 0 else { throw GitFailure(errorDescription: "Could not open the project folder.") }
-        defer { close(root) }
-        var output = Data()
-        // Only use complete NUL-delimited paths, even when the listing hit the cap.
-        for bytes in names.split(separator: 0, omittingEmptySubsequences: false).dropLast() {
-            try Task.checkCancellation()
-            guard let name = String(data: bytes, encoding: .utf8),
-                  !name.hasPrefix("/"), !name.split(separator: "/").contains("..") else { continue }
-            let label = name.debugDescription.dropFirst().dropLast()
-            output.append(contentsOf: "diff --git a/\(label) b/\(label)\n--- /dev/null\n+++ b/\(label)\n".utf8)
-            if output.count > limit { break }
-            // Never follow untracked links or block on a named pipe.
-            let fd = openat(root, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW_ANY | O_NONBLOCK)
-            var info = stat()
-            guard fd >= 0, fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else {
-                if fd >= 0 { close(fd) }
-                output.append(contentsOf: "Preview unavailable for this file.\n".utf8)
-                continue
-            }
-            let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-            defer { try? handle.close() }
-            let remaining = limit - output.count
-            let data = try handle.read(upToCount: remaining + 1) ?? Data()
-            if data.contains(0) {
-                output.append(contentsOf: "Binary file — preview unavailable.\n".utf8)
-            } else if data.isEmpty {
-                output.append(contentsOf: "Empty file\n".utf8)
-            } else {
-                var start = true
-                for byte in data {
-                    if start { output.append(43) } // '+'
-                    output.append(byte)
-                    start = byte == 10
-                    if output.count > limit { break }
-                }
-                if !start { output.append(10) }
-            }
-            if output.count > limit { break }
-        }
-        return Diff(text: String(decoding: output.prefix(limit), as: UTF8.self), truncated: truncated || output.count > limit)
-    }
-
-    @concurrent static func load(folder: URL, file: URL?, scope: Scope) async -> Result<Diff, any Error> {
-        let process = Process()
-        let output = Pipe()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-        process.currentDirectoryURL = folder
-        let command = scope == .untracked
-            ? ["ls-files", "--others", "--exclude-standard", "-z"]
-            : ["diff", "--no-ext-diff", "--no-textconv", "--no-color"] + (scope == .staged ? ["--cached"] : [])
-        process.arguments = ["--no-pager", "--literal-pathspecs"] + command
-            + ["--"] + (file.map { [$0.path] } ?? [])
-        process.standardOutput = output
-        process.standardError = output
-        process.standardInput = FileHandle.nullDevice
-        do {
-            try process.run()
-            let handle = output.fileHandleForReading
-            let limit = 256 * 1024
-            var data = Data()
-            while data.count <= limit,
-                  let bytes = try handle.read(upToCount: min(8192, limit + 1 - data.count)), !bytes.isEmpty {
-                data.append(bytes)
-            }
-            let truncated = data.count > limit
-            if truncated, process.isRunning { process.terminate() }
-            try handle.close()
-            process.waitUntilExit()
-            if scope == .untracked && (truncated || process.terminationStatus == 0) {
-                return .success(try additions(data.prefix(limit), in: folder, limit: limit, truncated: truncated))
-            }
-            let text = String(decoding: data.prefix(limit), as: UTF8.self)
-            guard truncated || process.terminationStatus == 0 else {
-                return .failure(GitFailure(errorDescription: text.trimmingCharacters(in: .whitespacesAndNewlines)))
-            }
-            return .success(Diff(text: text, truncated: truncated))
-        } catch {
-            if process.isRunning { process.terminate() }
-            return .failure(error)
-        }
+    @concurrent
+    static func load(folder: URL, file: URL?, scope: Scope) async -> Result<Diff, any Error> {
+        Result { try GitDiffLoader.load(folder: folder, file: file, scope: scope) }
     }
 }

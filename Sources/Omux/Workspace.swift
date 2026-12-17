@@ -9,6 +9,54 @@ enum WorkspaceSidebarMode: String, Codable, CaseIterable, Identifiable {
     var id: Self { self }
 }
 
+
+struct WorkspaceSidebarContents {
+    typealias Row = (offset: Int, element: Workspace)
+
+    let query: String
+    let pinned: [Row]
+    let groups: [String: [Row]]
+    let orderedGroups: [String]
+
+    var isEmpty: Bool { pinned.isEmpty && groups.isEmpty }
+
+    var firstSearchMatch: Workspace? {
+        guard !query.isEmpty else { return nil }
+        return pinned.first?.element ?? orderedGroups.first.flatMap { groups[$0]?.first?.element }
+    }
+
+    init(workspaces: [Workspace], search: String, mode: WorkspaceSidebarMode,
+         pinnedGroups: Set<String>, alertWorkspaceIDs: Set<UUID>) {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.query = query
+        let rows = workspaces.enumerated().filter { row in
+            let workspace = row.element
+            if !query.isEmpty {
+                let fields = [workspace.title, workspace.note, workspace.group, workspace.sidebarFolder.path, workspace.sidebarBranch ?? ""]
+                guard fields.contains(where: { $0.localizedCaseInsensitiveContains(query) }) else { return false }
+            }
+            guard mode == .attention else { return true }
+            return alertWorkspaceIDs.contains(workspace.id)
+                || workspace.sidebar.log.first.map { $0.level == .error || $0.level == .warning } == true
+                || workspace.tree.panes.flatMap(\.tabs).contains { tab in
+                    if case .terminal(let terminal) = tab.content {
+                        return terminal.activity == .blocked || terminal.activity == .error
+                    }
+                    return false
+                }
+        }
+
+        pinned = rows.filter { $0.element.isPinned }
+        let unpinned = rows.filter { !$0.element.isPinned }
+        func groupName(for row: Row) -> String { mode == .groups ? row.element.group : "" }
+        groups = Dictionary(grouping: unpinned, by: groupName)
+        var seen: Set<String> = []
+        let groupOrder = unpinned.map(groupName).filter { seen.insert($0).inserted }
+        orderedGroups = groupOrder.filter { pinnedGroups.contains($0) }
+            + groupOrder.filter { !pinnedGroups.contains($0) }
+    }
+}
+
 enum FileFailure: LocalizedError {
     case invalidName, exists, unsupported, changedOnDisk
 

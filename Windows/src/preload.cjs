@@ -36,6 +36,7 @@ contextBridge.exposeInMainWorld('omux', Object.freeze({
     start: options => ipcRenderer.invoke('terminal:start', options),
     write: (id, value) => ipcRenderer.invoke('terminal:write', id, value),
     resize: (id, cols, rows) => ipcRenderer.invoke('terminal:resize', id, cols, rows),
+    runningCount: ids => ipcRenderer.invoke('terminal:running-count', ids),
     close: id => ipcRenderer.invoke('terminal:close', id),
     onOutput: callback => listen('terminal:output', callback),
     onExit: callback => listen('terminal:exit', callback)

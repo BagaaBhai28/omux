@@ -1,18 +1,29 @@
 const path = require('node:path');
 const { APP_URL } = require('./assets.cjs');
-const { freshWorkspace, loadWorkspace, saveWorkspace } = require('./workspace.cjs');
+const { MAX_PANES, isID, freshWorkspace, loadWorkspace, saveWorkspace } = require('./workspace.cjs');
 const { isDirectory, terminalSessions } = require('./terminal.cjs');
 
 function attachWorkspace({ ipcMain, dialog, window, userData, preview, phoneHost, updates, sessionRuntime }) {
   const owner = window.webContents;
+  // Observe output before the renderer can buffer it during text selection.
+  const output = {
+    isDestroyed: () => owner.isDestroyed(),
+    send(event, id, data) {
+      if (event === 'terminal:output') phone?.observeOutput(id, data);
+      if (event === 'terminal:exit') phone?.forgetTerminal(id);
+      owner.send(event, id, data);
+    }
+  };
   const terminals = sessionRuntime
-    ? require('./session-client.cjs').persistentSessions(owner,{userData,...sessionRuntime})
-    : terminalSessions(owner);
+    ? require('./session-client.cjs').persistentSessions(output,{userData,...sessionRuntime})
+    : terminalSessions(output);
+  const needsCloseConfirmation = sessionRuntime ? terminals.running : terminals.runningOrStarting;
   const file = path.join(userData, 'workspace-v1.json');
   let { workspace, recovery } = loadWorkspace(file);
   const phone = phoneHost?.({ window, dialog, userData, terminals, folder: id => terminals.directory(id) ?? workspace.folder ?? require('node:os').homedir() });
   stop.phone = phone;
   stop.hasLive = terminals.hasLive;
+  let needsProjectLocation = workspace.folder !== null && !isDirectory(workspace.folder);
   let choosingFolder = false;
   let stopping = false;
   stop.canDetach = !!sessionRuntime;
@@ -21,7 +32,11 @@ function attachWorkspace({ ipcMain, dialog, window, userData, preview, phoneHost
     stopping = true;
     phone?.stop();
     if (!sessionRuntime) return terminals.closeAll();
-    return detach === true ? terminals.detach() : terminals.shutdown();
+    const previous = workspace.retained ?? [];
+    const retained = detach === true ? [...previous, ...terminals.knownIDs()] : [];
+    const stopHost = detach === true ? terminals.detach() : terminals.shutdown();
+    if (!previous.length && !retained.length) return stopHost;
+    return stopHost.finally(() => { workspace = saveWorkspace(file, { ...workspace, retained }); });
   }
 
   const permitted = new Set(workspace.tabs.map(tab => tab.folder).filter(Boolean));
@@ -79,26 +94,35 @@ function attachWorkspace({ ipcMain, dialog, window, userData, preview, phoneHost
       } catch { return { folder, branch: '' }; }
     },
     'workspace:read': () => {
-      const data = recovery ? {...workspace,recovery} : workspace;
-      if (!sessionRuntime) return data;
-      return terminals.list().then(resume=>({...data,resume}));
+      const { retained = [], ...layout } = workspace;
+      const data = recovery ? {...layout,recovery} : layout;
+      if (!sessionRuntime) return recovery ? {...workspace,recovery} : workspace;
+      return terminals.list().then(
+        ids => ({ ...data, resume: [...new Set([...ids, ...retained])] }),
+        () => retained.length ? { ...data, resume: retained } : data
+      );
     },
     'workspace:save': data => {
       if (data?.folder !== workspace.folder) return;
       for (const tab of data.tabs) checked(tab.folder);
-      workspace = saveWorkspace(file, data);
+      workspace = saveWorkspace(file, { ...data, retained: workspace.retained });
     },
     'workspace:open': async () => {
       if (choosingFolder || stopping) return null;
       choosingFolder = true;
       try {
-        const options = { title: 'Open Project Folder', properties: ['openDirectory'] };
-        if (workspace.folder && isDirectory(workspace.folder)) options.defaultPath = workspace.folder;
+        needsProjectLocation ||= workspace.folder !== null && !isDirectory(workspace.folder);
+        const options = {
+          title: needsProjectLocation ? 'Locate Project Folder' : 'Open Project Folder',
+          properties: ['openDirectory']
+        };
+        if (workspace.folder && !needsProjectLocation) options.defaultPath = workspace.folder;
         const { canceled, filePaths } = await dialog.showOpenDialog(window, options);
         if (canceled || stopping || owner.isDestroyed()) return null;
         const [folder] = filePaths;
-        if (!folder || !isDirectory(folder)) throw new Error('That folder is unavailable. Choose another folder.');
-        if (folder === workspace.folder) return null;
+        const unavailableFolder = 'That folder is unavailable. Choose another folder.';
+        if (!folder || !isDirectory(folder)) throw new Error(unavailableFolder);
+        if (folder === workspace.folder && !needsProjectLocation) return null;
         if (terminals.hasLive()) {
           const choice = await dialog.showMessageBox(window, {
             type: 'question', message: 'Open another project folder?',
@@ -106,11 +130,18 @@ function attachWorkspace({ ipcMain, dialog, window, userData, preview, phoneHost
             buttons: ['Cancel', 'Open Folder'], cancelId: 0, defaultId: 0
           });
           if (choice.response !== 1 || stopping || owner.isDestroyed()) return null;
+          if (!isDirectory(folder)) throw new Error(unavailableFolder);
         }
-        const next = saveWorkspace(file, freshWorkspace(folder));
+        const next = needsProjectLocation ? {
+          ...workspace,
+          folder,
+          tabs: workspace.tabs.map(tab => tab.folder === workspace.folder ? { ...tab, folder } : tab)
+        } : freshWorkspace(folder);
+        workspace = saveWorkspace(file, next);
+        if (workspace.tabs.some(tab => tab.folder === folder)) permitted.add(folder);
         phone?.reset();
         terminals.closeAll();
-        workspace = next;
+        needsProjectLocation = false;
         recovery = null;
         return workspace;
       } finally {
@@ -120,11 +151,21 @@ function attachWorkspace({ ipcMain, dialog, window, userData, preview, phoneHost
     'terminal:wsl-profiles': () => stopping ? [] : terminals.wslProfiles(),
     'terminal:start': request => {
       if (stopping) throw new Error('The workspace is closing.');
-      return terminals.start(request, checked(request?.folder));
+      return terminals.start(request, checked(request?.folder)).then(shell => {
+        if (shell?.history) phone?.observeOutput(request.id, shell.history);
+        return shell;
+      });
     },
     'terminal:write': (id, value) => terminals.write(id, value),
     'terminal:resize': (id, cols, rows) => terminals.resize(id, cols, rows),
-    'terminal:close': id => terminals.close(id)
+    'terminal:running-count': ids => {
+      if (!Array.isArray(ids) || ids.length > MAX_PANES || !ids.every(isID)) {
+        throw new Error('Invalid terminal close request.');
+      }
+      if (stopping || choosingFolder || owner.isDestroyed()) return null;
+      return new Set(ids.filter(needsCloseConfirmation)).size;
+    },
+    'terminal:close': id => { phone?.forgetTerminal(id); terminals.close(id); }
   };
   for (const [channel, handler] of Object.entries(handlers)) {
     ipcMain.handle(channel, (event, ...args) => {

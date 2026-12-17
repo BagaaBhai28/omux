@@ -164,3 +164,68 @@ test('a receipt stays on disk until the user explicitly approves the trash dialo
   assert.ok(!fs.existsSync(file));
   assert.equal(uploads(dir,()=>false).list().length,0);
 });
+
+test('paired phone opens only the current Codex question during trusted access', {timeout:15000}, async t => {
+  const dir=fixture(t), writes=[];
+  fs.writeFileSync(path.join(dir,'account.bin'), JSON.stringify({user:'fixture',access:'fixture',expires:Date.now()+3600000}));
+  const {phoneHost}=require('../src/phone-host.cjs');
+  const desktop=phoneHost({
+    userData:dir, folder:()=>dir, terminals:{instance:id=>id==='pane'?id:null,running:id=>id==='pane',write:(_,text)=>writes.push(text)},
+    window:{isFocused:()=>true,isDestroyed:()=>false,isMinimized:()=>false,isVisible:()=>true,flashFrame(){}},
+    dialog:{showMessageBox:async(_,opts)=>({response:opts.message.startsWith('Does your phone') || opts.detail.includes('Action attachmentStart') ? 1 : 0}),
+      showMessageBoxSync:()=>1}
+  },{app:{},powerMonitor:new (require('node:events').EventEmitter)(),
+    safeStorage:{decryptString:b=>b.toString(),isEncryptionAvailable:()=>true}},
+  {node:process.execPath,loopback:true});
+  t.after(()=>desktop.stop());
+  await desktop.action('start',{address:host,mode:'control'});
+  let link;
+  for(let i=0;i<200 && !link;i++){
+    await new Promise(resolve=>setTimeout(resolve,20));
+    link=(await desktop.action('state')).link;
+  }
+  const url=new URL(link);
+  const invite=await connect(Number(url.searchParams.get('port')),Buffer.from(url.hash.slice(1),'base64url'));
+  t.after(()=>invite.destroy());
+  const {publicKey,privateKey}=crypto.generateKeyPairSync('ec',{namedCurve:'prime256v1'});
+  const result=await send(invite,'redeem',publicKey.export({type:'spki',format:'der'}).subarray(-65));
+  const device=await connect(result.pairingPort,Buffer.from(result.pairingKey,'base64'));
+  t.after(()=>device.destroy());
+  await send(device,'authenticate',crypto.sign('sha256',exporter(device,'device-proof',32),privateKey));
+  await desktop.action('frames',[{id:'pane',workspaceID:'workspace',isRunning:true,lines:[]}]);
+  const status=async value=>{
+    await desktop.observeOutput('pane','\x1b]7501;'+value+'\x07');
+  };
+  await desktop.observeOutput('pane','\x1b]7501;state=working:app=codex\x07');
+  await desktop.observeOutput('pane','\x1b]0;[!] Action Required | Codex\x07');
+  const attentionID=(await send(device,'list')).sessions[0].attentionID;
+  assert.ok(attentionID);
+  const input=async (text,trustedSession)=>{
+    device.write(JSON.stringify({id:'2',operation:'input',sessionID:'pane',attentionID,trustedSession,
+      bytes:Buffer.from(text).toString('base64')})+'\n');
+    return JSON.parse((await once(device,'data'))[0]);
+  };
+  const open='\x1b[1;2D';
+  assert.match((await input(open)).error,/approval denied/);
+  await desktop.action('trust',15);
+  const grant=(await send(device,'list')).trustedSession;
+  for(const key of [open,'\x1b[B','\r']) assert.ok((await input(key,grant)).accepted);
+  assert.ok((await input('Green',grant.toUpperCase())).accepted);
+  const upload=async operation=>{
+    device.write(JSON.stringify({id:'3',operation,sessionID:'pane',attachmentName:'a.txt',uploadFolder:''})+'\n');
+    return JSON.parse((await once(device,'data'))[0]);
+  };
+  const staged=()=>fs.readdirSync(dir).filter(name=>name.startsWith('.omux-'));
+  assert.equal((await upload('attachmentStart')).error,undefined);
+  assert.equal(staged().length,1);
+  // No renderer flush or selection release occurs before this request.
+  const changed=status('state=blocked:app=codex:kind=permission');
+  assert.ok((await input(open,grant)).error);
+  await changed;
+  assert.equal((await upload('attachmentCancel')).error,undefined);
+  assert.equal(staged().length,0);
+  assert.ok((await input('\r',grant)).error);
+  await status('state=clear');
+  assert.ok((await input(open,grant)).error);
+  assert.deepEqual(writes,[open,'\x1b[B','\r','Green']);
+});

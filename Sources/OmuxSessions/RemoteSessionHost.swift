@@ -71,7 +71,14 @@ public final class RemoteSessionHost {
 
     private var reviewingWrite = false
 
+    public struct TrustRequest {
+        fileprivate let deviceID: UUID
+        fileprivate let id = UUID()
+        fileprivate let minutes: Int
+    }
+
     private var grants: [UUID: TrustedInput] = [:]
+    private var trustRequests: [UUID: Set<UUID>] = [:]
 
     private func currentGrant(_ id: UUID) -> TrustedInput? {
         guard let grant = grants[id], grant.active() else { return nil }
@@ -80,11 +87,37 @@ public final class RemoteSessionHost {
 
     public func trustedUntil(_ id: UUID) -> Date? { currentGrant(id)?.displayEnd }
 
-    public func endTrust(_ id: UUID) { grants[id] = nil }
+    public func endTrust(_ id: UUID) {
+        trustRequests[id] = nil
+        grants[id] = nil
+    }
 
-    public func trust(_ id: UUID, minutes: Int) {
-        guard let grant = TrustedInput(minutes: minutes), isAvailable, accountPermitsAccess?() == true,
-              devices.contains(where: { $0.id == id && !$0.access.readOnly }) else { return }
+    private func canStartTrust(for id: UUID) -> Bool {
+        isAvailable && accountPermitsAccess?() == true && currentGrant(id) == nil
+            && devices.contains(where: { $0.id == id && !$0.access.readOnly })
+    }
+
+    public func prepareTrust(_ id: UUID, minutes: Int) -> TrustRequest? {
+        guard canStartTrust(for: id) else { return nil }
+        let request = TrustRequest(deviceID: id, minutes: minutes)
+        trustRequests[id, default: []].insert(request.id)
+        return request
+    }
+
+    public func isPendingTrust(_ request: TrustRequest) -> Bool {
+        trustRequests[request.deviceID]?.contains(request.id) == true
+    }
+
+    public func cancelTrust(_ request: TrustRequest) {
+        trustRequests[request.deviceID]?.remove(request.id)
+        if trustRequests[request.deviceID]?.isEmpty == true { trustRequests[request.deviceID] = nil }
+    }
+
+    public func confirmTrust(_ request: TrustRequest) {
+        let id = request.deviceID
+        guard isPendingTrust(request), canStartTrust(for: id),
+              let grant = TrustedInput(minutes: request.minutes) else { return }
+        trustRequests[id] = nil
         grants[id] = grant
         Task { [weak self] in
             try? await Task.sleep(until: grant.deadline, clock: .continuous)
@@ -163,6 +196,7 @@ public final class RemoteSessionHost {
         guard isSuspended != suspended else { return }
         isSuspended = suspended
         guard suspended else { return }
+        trustRequests.removeAll()
         grants.removeAll()
         cancelInvitation()
         for id in Array(provisionalDevices.keys) { revoke(id) }
@@ -179,6 +213,7 @@ public final class RemoteSessionHost {
     public func stop() {
         reviews.removeAll()
         enabled = false
+        trustRequests.removeAll()
         grants.removeAll()
         cancelInvitation()
         for id in Array(routes.keys) { revoke(id) }
@@ -499,13 +534,15 @@ public final class RemoteSessionHost {
 
     private static let approvalKeys = Set(["\r", "\u{1b}", "\u{1b}[A", "\u{1b}[B"].map { Data($0.utf8) })
 
-    private static func writeDescription(_ request: RemoteRequest) -> String? {
+    private static let questionKeys = Set(["\u{1b}[1;2D", "\u{1b}[Z", "\u{1b}[C", "\u{1b}[D"].map { Data($0.utf8) })
+
+    private static func writeDescription(_ request: RemoteRequest, currentQuestion: Bool) -> String? {
         let text: String
         switch request.operation {
         case .input, .reply:
             guard let data = request.bytes, let decoded = String(data: data, encoding: .utf8),
                   !decoded.isEmpty, !decoded.dropLast().contains(where: \.isNewline),
-                  !decoded.contains("\u{1b}") || approvalKeys.contains(data) else { return nil }
+                  !decoded.contains("\u{1b}") || approvalKeys.contains(data) || (currentQuestion && questionKeys.contains(data)) else { return nil }
             text = decoded
         case .commandPermission:
             return request.approveCommand == true ? "Approve the current command permission" : "Deny the current command permission"
@@ -569,7 +606,14 @@ public final class RemoteSessionHost {
         switch request.operation {
         case .input, .reply, .commandPermission, .attachmentStart:
             guard !access.readOnly, !reviewingWrite, let session,
-                  let detail = Self.writeDescription(request), let approveMobileWrite else {
+                  let approveMobileWrite else {
+                reply.error = "This action requires local review. Use the Mac directly."
+                return reply
+            }
+            let currentQuestion = request.operation == .input && session.isRunning &&
+                session.activity == .blocked && session.codexAction == .question && session.requiresMacReview != true &&
+                request.attentionID != nil && request.attentionID == session.attentionID
+            guard let detail = Self.writeDescription(request, currentQuestion: currentQuestion) else {
                 reply.error = "This action requires local review. Use the Mac directly."
                 return reply
             }
@@ -578,6 +622,7 @@ public final class RemoteSessionHost {
                     reply.error = "Trust ended. Refresh and retry in Strict Mode."
                     return reply
                 }
+                if currentQuestion { break }
                 if request.operation == .input, request.attentionID == nil, session.attentionID == nil,
                    session.requiresMacReview != true, session.codexAction == nil,
                    session.activity != .blocked, session.isRunning {

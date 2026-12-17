@@ -21,6 +21,7 @@ These features describe the development build. Check [published assets](https://
 </p>
 
 <p align="center">
+  <a href="https://omux.site">Website</a> ·
   <a href="#get-started">Get started</a> ·
   <a href="#workflows">Workflows</a> ·
   <a href="#architecture">Architecture</a> ·
@@ -30,7 +31,7 @@ These features describe the development build. Check [published assets](https://
 
 ## Part of the Omnix ecosystem
 
-Omux hosts terminals on your Mac. Pair it with [Omnix App](https://github.com/Omnix-hq/Omnix-App) to reach them from your phone. You can run [Omnix CLI](https://github.com/Omnix-hq/Omnix-CLI) in an Omux terminal and optionally link the CLI to the [hosted Omnix workspace](https://www.omni-x.co.in/). [Explore the Omnix ecosystem](https://www.omni-x.co.in/ecosystem).
+Omux hosts terminals on your Mac. Pair it with [Omnix App](https://github.com/Omnix-hq/Omnix-App) to reach them from your phone. You can run [Omnix CLI](https://omnix-cli.site) in an Omux terminal and optionally link the CLI to the [hosted Omnix workspace](https://www.omni-x.co.in/). [Explore the Omnix ecosystem](https://www.omni-x.co.in/ecosystem).
 
 ## Explore Omux
 
@@ -177,7 +178,7 @@ Account discovery lists available Macs. Pairing is confirmed on the Mac, and eac
 
 ```mermaid
 flowchart LR
-    PR["Pull request or main update"] --> CI["Build and test"]
+    PR["Pull request, main push, or manual run"] --> CI["Build and test"]
     CI --> Mac["Build and test macOS app"]
     CI --> Win["Build and test Windows x64 installer"]
     CI --> APK["Build Android debug APK and run unit tests"]
@@ -199,6 +200,8 @@ flowchart LR
 | [Dependency review](.github/workflows/dependency-review.yml) | Pull requests | Blocks new dependencies with moderate or higher known vulnerabilities |
 | [CodeQL](.github/workflows/codeql.yml) | Pull requests to `main`, pushes to `main`, weekly, or manual run | Swift, Java/Kotlin, and JavaScript/TypeScript code scanning |
 | [Package preview release](.github/workflows/release.yml) | A pushed `v*` tag | Notarized Apple Silicon ZIP, signed macOS appcast, Windows and Linux x64 installers, signed desktop update manifest, checksums, and a link to the latest Omnix-App release |
+
+For a local iPhone build, follow the [manual simulator build instructions](Mobile/README.md#simulator-build).
 
 For new, attested Omux Mac ZIPs, use `gh attestation verify <file> --repo Omnix-hq/omux`. For an older attestation, verify against its original signing repository and provenance; the repository transfer does not re-sign existing archives. Ad-hoc previews without attestations must be checked against their published checksums. Use the checksums published with the [Omnix-App release][omnix-mobile-latest] to verify its APK.
 
@@ -225,6 +228,8 @@ Omux is available under the [MIT License](LICENSE). The macOS terminal uses [Swi
 On Mac, select **Account** to open the Omnix sign-in page in your default browser. Choose Google or verify an existing account by email code. If you close the tab, select **Account → Reopen Sign-In Page** while sign-in is pending. After verification, Omux returns to the foreground. **Create an account** opens registration in a separate tab. For Google, allow the Supabase callback `app.omux.desktop://auth/callback/*`. On Windows and Linux, use the email code under **Account**. A desktop account alone does not authorize a phone. Keep access view-only unless you need to send input. In Strict Mode, keep Omux in front and approve each input or upload on the desktop. The desktop rejects remote overwrite requests and certain ambiguous inputs. Review even a single return key against the visible terminal because it can submit earlier text. A local approval cannot guarantee that an arbitrary script is safe.
 
 **Trusted Session** is optional for a phone paired in **Strict Mode**. In Mobile Access, select that phone and choose 15 minutes, 1 hour or 8 hours. On Mac, turn off Current workspace only before pairing for control. On Android 11 or later, tap Unlock, verify with a strong biometric, then tap again to send. Returning from the background requires verification again. If unavailable, choose End trust now on the desktop to return to Strict Mode. Older clients still need desktop approval.
+
+In the standalone Android and iPhone companions, choose **Queued questions** while Codex is waiting for an answer. Sending text types it into the current question. Use the return key to submit it. In a Trusted Session, unlock with biometrics and tap again to send. If the prompt changes, refresh before retrying. Strict Mode still asks for desktop approval.
 
 Trust allows commands as your desktop user across all open terminals. The biometric check is local to the Android app. A compromised phone could send commands during the grant. File uploads and explicit permission decisions still require desktop review. Shell text can perform sensitive actions that Omux cannot identify. Expiry or End trust now returns to per-action review. Revoke or disconnect to remove access entirely. Locking the desktop or quitting ends trust. Running jobs continue.
 

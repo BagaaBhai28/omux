@@ -100,6 +100,56 @@ test('Received preserves both files and their history when a rename collides', a
   assert.deepEqual(persistedPaths(), [renamed, occupied]);
 });
 
+test('Codex queued and explicit questions share a prompt until it changes', async t => {
+  const {Terminal} = require('@xterm/xterm');
+  const {codexStatus, timedAccess} = require('../src/mobile-review.cjs');
+  const terminal = new Terminal();
+  t.after(() => terminal.dispose());
+  const state = codexStatus();
+  terminal.parser.registerOscHandler(7501, value => { state.update('status', value); return true; });
+  terminal.onTitleChange(value => state.update('title', value));
+  const feed = data => new Promise(resolve => terminal.write(data, resolve));
+  const status = value => feed('\x1b]7501;' + value + '\x07');
+  await feed('\x1b]0;● [ ! ] Action Required | Codex\x07');
+  await status('state=blocked:app=other:kind=question');
+  assert.deepEqual(state.snapshot(), {});
+  await feed('\x1b]7501;state=work');
+  await feed('ing:app=codex\x1b\\');
+  const session = {isRunning:true, ...state.snapshot()};
+  assert.equal(session.codexAction, 'question');
+  assert.ok(session.attentionID);
+  const trust = timedAccess();
+  trust.start(15);
+  const input = text => ({operation:'input', attentionID:session.attentionID,
+    trustedSession:trust.active().id, bytes:Buffer.from(text).toString('base64')});
+  const open = input('\x1b[1;2D');
+  for (const text of ['\x1b[1;2D','\x1b[Z','\x1b[B','\t','Green','\r']) {
+    assert.ok(reviewText(input(text),session));
+    assert.equal(trust.permits(input(text),session),true);
+  }
+  assert.equal(reviewText(input('\x1b[1;2D\r'),session),null);
+  assert.equal(reviewText({...open,attentionID:undefined},{}),null);
+  assert.equal(trust.permits({...open,trustedSession:undefined},session),false);
+  await status('state=blocked:app=codex:kind=question');
+  assert.equal(state.snapshot().attentionID,session.attentionID);
+  for (const kind of ['permission','auth']) {
+    await status('state=blocked:app=codex:kind='+kind);
+    const next = {isRunning:true,...state.snapshot()};
+    assert.ok(next.requiresMacReview);
+    assert.equal(reviewText(open,next),null);
+    assert.equal(trust.permits(open,next),false);
+  }
+  await status('state=clear');
+  assert.deepEqual(state.snapshot(),{});
+  await status('state=blocked:app=codex:kind=question');
+  const fresh = {isRunning:true,...state.snapshot()};
+  assert.notEqual(fresh.attentionID,session.attentionID);
+  assert.equal(reviewText(open,fresh),null);
+  assert.equal(trust.permits(open,fresh),false);
+  trust.end();
+  assert.equal(trust.permits(open,session),false);
+});
+
 test('an open approval cannot authorize a replacement terminal', {timeout:5000}, async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'omux-approval-'));
   const worker = new EventEmitter();

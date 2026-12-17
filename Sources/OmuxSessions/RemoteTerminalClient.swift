@@ -13,6 +13,7 @@ public final class RemoteTerminalClient {
     private var deviceKey: P256.Signing.PrivateKey?
     private var connecting = false
     public private(set) var isViewOnly = true
+    public private(set) var trustedSession: UUID?
     public var onDisconnect: ((any Error) -> Void)?
 
     public init() { dropResponse = nil }
@@ -28,6 +29,7 @@ public final class RemoteTerminalClient {
     @discardableResult
     public func connect(to pairing: SessionPairing, onPairingCode: (String) -> Void = { _ in }) async throws -> SessionPairing {
         guard !connecting else { throw RemoteSessionError.disconnected }
+        trustedSession = nil
         connecting = true
         defer { connecting = false }
         do {
@@ -143,6 +145,7 @@ public final class RemoteTerminalClient {
     }
 
     public func disconnect() {
+        trustedSession = nil
         connected = false
         peer?.close()
     }
@@ -150,6 +153,7 @@ public final class RemoteTerminalClient {
     public func sessions() async throws -> [TerminalSessionInfo] {
         let reply = try await request(.list)
         guard let sessions = reply.sessions else { throw RemoteSessionError.invalidMessage }
+        trustedSession = reply.trustedSession
         return sessions
     }
 
@@ -160,8 +164,8 @@ public final class RemoteTerminalClient {
         return screen
     }
 
-    public func send(_ bytes: Data, to id: UUID) async throws {
-        _ = try await request(.input, sessionID: id, bytes: bytes)
+    public func send(_ bytes: Data, to id: UUID, attention: UUID? = nil, grant: UUID? = nil) async throws {
+        _ = try await request(.input, sessionID: id, bytes: bytes, attentionID: attention, trustedSession: grant)
     }
 
     public func reply(_ bytes: Data, to id: UUID, attention: UUID, replyID: UUID) async throws {
@@ -179,7 +183,7 @@ public final class RemoteTerminalClient {
                  attentionID: UUID? = nil, replyID: UUID? = nil,
                  includeAppearance: Bool? = nil, includeScrollback: Bool? = nil, attachmentName: String? = nil,
                  pasteUpload: Bool? = nil, uploadFolder: String? = nil, uploadConflict: String? = nil,
-                 approvalToken: Data? = nil, approveCommand: Bool? = nil,
+                 approvalToken: Data? = nil, approveCommand: Bool? = nil, trustedSession: UUID? = nil,
                  reviewKind: String? = nil, previewPort: UInt16? = nil, timeout: Duration = .seconds(8)) async throws -> RemoteReply {
         guard connected, let peer, pending.count < 8 else { throw RemoteSessionError.disconnected }
         let id = UUID()
@@ -187,7 +191,8 @@ public final class RemoteTerminalClient {
                                     attentionID: attentionID, replyID: replyID, includeAppearance: includeAppearance,
                                     includeScrollback: includeScrollback, attachmentName: attachmentName,
                                     pasteUpload: pasteUpload, uploadFolder: uploadFolder, uploadConflict: uploadConflict,
-                                    approvalToken: approvalToken, approveCommand: approveCommand, reviewKind: reviewKind, previewPort: previewPort)
+                                    approvalToken: approvalToken, approveCommand: approveCommand,
+                                    trustedSession: trustedSession, reviewKind: reviewKind, previewPort: previewPort)
         let reply = try await withCheckedThrowingContinuation { continuation in
             pending[id] = continuation
             timeouts[id] = Task { [weak self, weak peer] in

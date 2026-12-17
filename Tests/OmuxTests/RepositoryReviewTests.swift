@@ -40,20 +40,37 @@ import Testing
 
 @MainActor
 @Test func reviewSnapshotsRespectWorkspaceAndRevocation() async throws {
-    let hub = SessionHub(), workspace = UUID()
+    let hub = SessionHub(), workspace = UUID(), otherWorkspace = UUID()
     let host = RemoteSessionHost(hub: hub), client = RemoteTerminalClient()
     let session = TerminalSession(directory: FileManager.default.temporaryDirectory, workspaceID: workspace, hub: hub)
-    let other = TerminalSession(directory: FileManager.default.temporaryDirectory, workspaceID: UUID(), hub: hub)
+    let other = TerminalSession(directory: FileManager.default.temporaryDirectory, workspaceID: otherWorkspace, hub: hub)
     defer { client.disconnect(); host.stop(); session.close(); other.close() }
     host.start()
     host.issueInvitation(access: .init(workspaceID: workspace))
     for _ in 0..<60 where host.starting { try await Task.sleep(for: .milliseconds(30)) }
     let invitation = try #require(host.pairing(for: "127.0.0.1"))
     let rows = [["Staged", "+hello", ""]]
+    let tasks = [["Task", "Open"]]
+    #expect(host.reviewCapturedAt(workspace, kind: "Tasks") == nil)
+    #expect(!host.shareReview(workspace, kind: "Tasks", rows: tasks))
     #expect(host.reviewCapturedAt(workspace, kind: "Tasks") == nil)
     #expect(!host.shareReview(workspace, kind: "Changes", rows: rows))
     try await pair(client, to: invitation, on: host)
     #expect(try await client.request(.list).supportsReview == true)
+    #expect(host.shareReview(workspace, kind: "Tasks", rows: tasks))
+    let capturedAt = try #require(host.reviewCapturedAt(workspace, kind: "Tasks"))
+    #expect(host.reviewCapturedAt(workspace, kind: "Decisions") == nil)
+    #expect(host.reviewCapturedAt(otherWorkspace, kind: "Tasks") == nil)
+    #expect(!host.shareReview(workspace, kind: "Tasks", rows: []))
+    #expect(host.reviewCapturedAt(workspace, kind: "Tasks") == capturedAt)
+    #expect(try await client.request(.reviewSnapshot, sessionID: session.id, reviewKind: "Tasks").reviewRows == tasks)
+    let updatedTasks = [["Task", "Done"]]
+    #expect(host.shareReview(workspace, kind: "Tasks", rows: updatedTasks))
+    let updatedCapture = try #require(host.reviewCapturedAt(workspace, kind: "Tasks"))
+    #expect(updatedCapture > capturedAt)
+    #expect(try await client.request(.reviewSnapshot, sessionID: session.id, reviewKind: "Tasks").reviewRows == updatedTasks)
+    host.clearReview(workspace, kind: "Tasks")
+    #expect(host.reviewCapturedAt(workspace, kind: "Tasks") == nil)
     for kind in ["Tasks", "Decisions", "Initiatives"] {
         #expect(host.shareReview(workspace, kind: kind, rows: [["First"]]))
         let first = try #require(host.reviewCapturedAt(workspace, kind: kind))

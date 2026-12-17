@@ -332,10 +332,35 @@ private func screenContains(_ text: String, client: RemoteTerminalClient, sessio
     session.view.feed(text: "\u{1b}]7501;state=blocked:app=codex:kind=question\u{1b}\\")
     #expect(hub.sessions.first?.attentionID == token)
     let shiftLeft = Data("\u{1b}[1;2D".utf8)
-    // The strict input policy rejects escape sequences outside the enumerated navigation keys.
-    await #expect(throws: RemoteSessionError.self) {
-        try await client.request(.input, sessionID: session.id, bytes: shiftLeft, attentionID: token)
+    var reviews = 0
+    host.approveMobileWrite = { _ in reviews += 1; return true }
+    _ = try await client.request(.input, sessionID: session.id, bytes: shiftLeft, attentionID: token)
+    #expect(reviews == 1)
+    host.accountPermitsAccess = { true }
+    let phone = try #require(host.devices.first)
+    let trustRequest = try #require(host.prepareTrust(phone.id, minutes: 15))
+    host.confirmTrust(trustRequest)
+    _ = try await client.sessions()
+    let grant = try #require(client.trustedSession)
+    for key in ["\u{1b}[1;2D", "\u{1b}[B", "\u{1b}[Z", "Green", "\r"] {
+        try await client.send(Data(key.utf8), to: session.id, attention: token, grant: grant)
     }
+    for attention in [nil, UUID()] {
+        await #expect(throws: RemoteSessionError.self) {
+            try await client.request(.input, sessionID: session.id, bytes: shiftLeft,
+                                     attentionID: attention, trustedSession: grant)
+        }
+    }
+    await #expect(throws: RemoteSessionError.self) {
+        try await client.request(.input, sessionID: session.id, bytes: shiftLeft + Data([13]),
+                                 attentionID: token, trustedSession: grant)
+    }
+    host.endTrust(phone.id)
+    await #expect(throws: RemoteSessionError.self) {
+        try await client.request(.input, sessionID: session.id, bytes: shiftLeft,
+                                 attentionID: token, trustedSession: grant)
+    }
+    #expect(reviews == 1)
     _ = try await client.request(.input, sessionID: session.id, bytes: Data("\u{1b}[A".utf8), attentionID: token)
     await #expect(throws: RemoteSessionError.self) {
         try await client.reply(Data("yes\r".utf8), to: session.id, attention: token, replyID: UUID())
@@ -390,6 +415,45 @@ private func screenContains(_ text: String, client: RemoteTerminalClient, sessio
     session.view.feed(text: "\u{1b}]2;project\u{7}")
     #expect(hub.sessions.first?.activity == .working)
     #expect(hub.sessions.first?.attentionID == nil)
+}
+
+@MainActor
+@Test func pendingTrustConfirmationsCannotReplaceOrRestartAnotherWindowGrant() async throws {
+    let host = RemoteSessionHost(hub: SessionHub())
+    host.accountPermitsAccess = { true }
+    let phone = RemoteTerminalClient()
+    defer { phone.disconnect(); host.stop() }
+
+    host.start()
+    host.issueInvitation(access: .init(readOnly: false))
+    for _ in 0..<60 where host.starting { try await Task.sleep(for: .milliseconds(30)) }
+    try await pair(phone, to: #require(host.pairing(for: "127.0.0.1")), on: host)
+    let device = try #require(host.devices.first)
+
+    let older = try #require(host.prepareTrust(device.id, minutes: 480))
+    let cancelled = try #require(host.prepareTrust(device.id, minutes: 60))
+    host.cancelTrust(cancelled)
+    #expect(!host.isPendingTrust(cancelled))
+    #expect(host.isPendingTrust(older))
+    host.confirmTrust(cancelled)
+    #expect(host.trustedUntil(device.id) == nil)
+
+    let newer = try #require(host.prepareTrust(device.id, minutes: 15))
+    host.confirmTrust(newer)
+    let expiry = try #require(host.trustedUntil(device.id))
+    #expect(expiry.timeIntervalSinceNow <= 15 * 60)
+    #expect(!host.isPendingTrust(older))
+    host.confirmTrust(older)
+    #expect(host.trustedUntil(device.id) == expiry)
+
+    host.endTrust(device.id)
+    host.confirmTrust(older)
+    host.confirmTrust(newer)
+    #expect(host.trustedUntil(device.id) == nil)
+
+    let fresh = try #require(host.prepareTrust(device.id, minutes: 15))
+    host.confirmTrust(fresh)
+    #expect(host.trustedUntil(device.id) != nil)
 }
 
 @MainActor

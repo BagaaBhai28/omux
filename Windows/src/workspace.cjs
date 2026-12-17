@@ -8,7 +8,7 @@ const MAX_LAYOUT_BYTES = 64 * 1024;
 const isID = value => typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
 const isProfile = value => process.platform === 'linux'
   ? ['bash','sh'].includes(value)
-  : value === 'powershell' || value === 'cmd' || wslDistribution(value) !== null;
+  : value === 'powershell' || value === 'windows-powershell' || value === 'cmd' || wslDistribution(value) !== null;
 
 function freshWorkspace(folder = null) {
   const tab = { id: randomUUID(), tree: { id: randomUUID(), profile: process.platform === 'linux' ? 'bash' : 'powershell' } };
@@ -21,6 +21,7 @@ function validateWorkspace(data, folder) {
     throw new Error('Invalid workspace layout.');
   }
   const ids = new Set();
+  const paneIDs = new Set();
   let count = 0;
   function visitID(id) {
     if (!isID(id) || ids.has(id)) throw new Error('Invalid workspace ID.');
@@ -38,6 +39,7 @@ function validateWorkspace(data, folder) {
     }
     if (!isProfile(node.profile) || ++count > MAX_PANES) throw new Error('Invalid terminal pane.');
     const id = visitID(node.id);
+    paneIDs.add(id);
     panes.add(id);
     return { id, profile: node.profile };
   }
@@ -50,7 +52,10 @@ function validateWorkspace(data, folder) {
     const link = typeof tab.workLink==='string' && /^https:\/\/(www\.omni-x\.co\.in\/tasks\?id=[a-f0-9-]{36}|github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d+)$/.test(tab.workLink);
     return { id, tree, ...(link ? {workLink:tab.workLink}:{}), ...(tab.pinned === true ? { pinned: true } : {}), ...(location ? {folder:location}:{}), ...(Number.isSafeInteger(tab.order) ? { order: tab.order } : {}), ...(name ? { name } : {}), active: panes.has(tab.active) ? tab.active : panes.values().next().value };
   });
-  return { version: 1, folder, active: tabs.some(tab => tab.id === data.active) ? data.active : tabs[0].id, tabs };
+  const requested = new Set(Array.isArray(data.retained) ? data.retained : []);
+  const retained = [...paneIDs].filter(id => requested.has(id));
+  return { version: 1, folder, active: tabs.some(tab => tab.id === data.active) ? data.active : tabs[0].id, tabs,
+    ...(retained.length ? { retained } : {}) };
 }
 
 function prepareLayout(data) {
