@@ -67,7 +67,8 @@ jobs:
           ./scripts/build-app.sh
           codesign --verify --deep --strict dist/omux.app
       - name: Run Swift tests
-        run: swift test --build-system native --cache-path "$PWD/.build/cache" --config-path "$PWD/.build/config" --security-path "$PWD/.build/security"
+        # Keep other main-actor tests from blocking local socket callbacks.
+        run: swift test --no-parallel --build-system native --cache-path "$PWD/.build/cache" --config-path "$PWD/.build/config" --security-path "$PWD/.build/security"
 
   ios:
     name: iPhone simulator build
