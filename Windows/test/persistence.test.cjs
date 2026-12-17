@@ -130,3 +130,127 @@ if(process.argv[2]==='client'){
       await second.closed;
     });
 }
+
+if (process.argv[2] !== 'client') {
+  test('50 busy shells share bounded replay across full and partial helpers', () => {
+    const {MAX_PANES} = require('../src/workspace.cjs');
+    const {trimReplay, REPLAY_UNITS} = require('../src/session-host.cjs');
+    let total = 0;
+    for (let offset = 0; offset < 50; offset += MAX_PANES) {
+      const count = Math.min(MAX_PANES, 50 - offset);
+      const panes = Array.from({length:count}, (_,i) => ({history:'x'.repeat(300000) + ':' + (offset+i)}));
+      const group = new Set(panes);
+      trimReplay(group);
+      const quiet = panes.slice(1).map(p => p.history);
+      panes[0].history += 'y'.repeat(300000) + ':' + offset;
+      trimReplay(group);
+      assert.deepEqual(panes.slice(1).map(p => p.history), quiet);
+      const limit = Math.min(262144, Math.floor(REPLAY_UNITS / count));
+      panes.forEach((pane,i) => {
+        assert.equal(pane.history.length, limit);
+        assert.ok(pane.history.endsWith(':' + (offset+i)));
+      });
+      const units = panes.reduce((sum,p) => sum + p.history.length, 0);
+      assert.ok(units <= 2097152);
+      total += units;
+    }
+    assert.ok(total <= Math.ceil(50 / MAX_PANES) * 2097152);
+  });
+}
+
+// A file written by the foreground job distinguishes input from PTY echo.
+async function waitForFile(dir, name, lines = 0) {
+  const file = path.join(dir, name);
+  for (let i = 0; i < 200; i++) {
+    if (fs.existsSync(file)) {
+      const value = fs.readFileSync(file, 'utf8');
+      if (value && value.split('\n').length > lines) return value;
+    }
+    await delay(25);
+  }
+  assert.fail('Timed out waiting for ' + file);
+}
+
+async function retainedJob(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'omux-profile-'));
+  const id = randomUUID();
+  const desktop = () => persistentSessions({isDestroyed:()=>false, send(){}}, {
+    userData:dir, node:process.execPath, safeStorage:{
+      isEncryptionAvailable:()=>true, encryptString:s=>Buffer.from(s), decryptString:b=>b.toString()
+    }
+  });
+  const request = {id, profile:process.platform === 'win32' ? 'cmd' : 'bash', cols:80, rows:24};
+  let owner = desktop();
+  async function shutdown() {
+    if (!owner) return;
+    await owner.shutdown();
+    owner = null;
+  }
+  t.after(async () => {
+    try { await shutdown(); }
+    finally { fs.rmSync(dir, {recursive:true, force:true}); }
+  });
+  fs.writeFileSync(path.join(dir, 'reader.cjs'), `
+    const fs = require('node:fs');
+    require('node:readline').createInterface({input:process.stdin}).on('line', line => {
+      fs.appendFileSync('lines', process.pid + ':' + line + '\\n');
+    });
+    fs.writeFileSync('pid', String(process.pid));
+  `);
+  await owner.start(request, dir);
+  owner.write(id, 'node reader.cjs\r');
+  const pid = await waitForFile(dir, 'pid');
+  async function transfer(next) {
+    await owner.detach();
+    owner = next;
+    assert.deepEqual(await next.list(), [id]);
+    assert.ok((await next.start(request, dir)).resumed);
+  }
+  await transfer(desktop());
+  async function race() {
+    await owner.detach();
+    const clients = [desktop(), desktop()];
+    const results = await Promise.allSettled(clients.map(client => client.start(request, dir)));
+    const winner = results.findIndex(result => result.status === 'fulfilled');
+    owner = clients[winner] ?? desktop();
+    if (winner < 0) await owner.list(); // Retain a cleanup connection on failure.
+    assert.notEqual(winner, -1);
+    assert.ok(results[winner].value.resumed);
+    const other = results[1 - winner];
+    assert.equal(other.status, 'rejected');
+    assert.match(other.reason.message, /Another desktop controls/);
+    return clients[1 - winner];
+  }
+  return {id, desktop, transfer, race, shutdown, current:()=>owner, pid, dir};
+}
+
+if (process.argv[2] !== 'client') {
+  test('only one desktop can send input until it detaches', {
+    skip:!['linux','win32'].includes(process.platform)
+  }, async t => {
+    const job = await retainedJob(t);
+    const second = await job.race();
+    second.write(job.id, 'rejected\r');
+    job.current().write(job.id, 'first\r');
+    assert.equal(await waitForFile(job.dir, 'lines', 1), job.pid + ':first\n');
+    await job.transfer(second);
+    second.write(job.id, 'retry\r');
+    const expected = job.pid + ':first\n' + job.pid + ':retry\n';
+    assert.equal(await waitForFile(job.dir, 'lines', 2), expected);
+  });
+
+  test('Linux profiles retain independent jobs across relaunch and shutdown', {
+    skip:process.platform !== 'linux'
+  }, async t => {
+    const a = await retainedJob(t);
+    const b = await retainedJob(t);
+    await a.transfer(a.desktop());
+    await b.transfer(b.desktop());
+    assert.deepEqual(await a.current().list(), [a.id]);
+    assert.deepEqual(await b.current().list(), [b.id]);
+    await a.shutdown();
+    assert.deepEqual(await b.current().list(), [b.id]);
+    b.current().write(b.id, 'alive\r');
+    assert.equal(await waitForFile(b.dir, 'lines'), b.pid + ':alive\n');
+  });
+}

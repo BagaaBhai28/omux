@@ -5,7 +5,6 @@ struct MobileReviewShare: View {
     let workspace: UUID
     let kind: String
     let content: [[String]]
-    var showsCaptureTime = false
     @ViewState private var confirming = false
     @ViewState private var failure = false
 
@@ -13,16 +12,13 @@ struct MobileReviewShare: View {
         let host = model.mobileAccess
         HStack {
             Button("Share with phone…") { confirming = true }.disabled(content.isEmpty)
-            if host.hasReview(workspace, kind: kind) {
+            if let captured = host.reviewCapturedAt(workspace, kind: kind) {
+                Text("Shared at \(captured.formatted(date: .omitted, time: .standard))")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 Button("Stop sharing") { host.clearReview(workspace, kind: kind) }
-            }
-            if showsCaptureTime {
-                if let capturedAt = host.reviewCapturedAt(workspace, kind: kind) {
-                    Text("Snapshot captured \(capturedAt, format: .dateTime.month().day().hour().minute().second())")
-                        .foregroundStyle(.secondary)
-                } else {
-                    Text("No snapshot shared").foregroundStyle(.secondary)
-                }
+            } else {
+                Text("Not shared").font(.caption).foregroundStyle(.secondary)
             }
         }
         .alert("Could not share snapshot", isPresented: $failure) {

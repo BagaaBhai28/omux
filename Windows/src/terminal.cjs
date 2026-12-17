@@ -93,6 +93,7 @@ function terminalSessions(owner, {
       }
     },
     directory: id => live.get(id)?.directory,
+    instance: id => live.get(id),
     running: id => !!live.get(id)?.process,
     hasLive: () => live.size > 0,
     write(id, value) {

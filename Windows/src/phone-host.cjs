@@ -23,7 +23,7 @@ function probe(port,address) {
 
 function phoneHost({window,dialog,userData,terminals,folder}, runtime=require('electron'), options={}) {
   const {app,shell,clipboard,safeStorage,powerMonitor} = runtime;
-  const auth=account(userData,safeStorage,shell,require(app.isPackaged ? './OmnixAccount.json' : '../../Sources/OmuxSessions/Resources/OmnixAccount.json'));
+  const auth=options.auth ?? account(userData,safeStorage,shell,require(app.isPackaged ? './OmnixAccount.json' : '../../Sources/OmuxSessions/Resources/OmnixAccount.json'));
   const files=uploads(userData,(id,text)=>{if(!terminals.running(id))return false;terminals.write(id,text);return true;});
   let worker, network, login, address, link, paired, viewOnly, status='', grant, snapshots=[];
   const trust=require('./mobile-review.cjs').timedAccess();
@@ -150,9 +150,10 @@ function phoneHost({window,dialog,userData,terminals,folder}, runtime=require('e
       if(req.trustedSession && req.trustedSession!==trust.active()?.id)
         return {error:'Trust ended. Refresh and retry in Strict Mode.'};
       const source = worker;
+      const target = terminals.instance(current.id);
       if (!trust.permits(req,current) && !await gate.ask(connection, detail))
         return {error:'Desktop approval denied or expired.'};
-      if (worker !== source || !paired || viewOnly || !auth.authorized() || !terminals.running(current.id)
+      if (!target || terminals.instance(current.id) !== target || worker !== source || !paired || viewOnly || !auth.authorized() || !terminals.running(current.id)
           || codex.get(current.id)?.pending || prompt(current.id).attentionID !== current.attentionID
           || !snapshots.some(s=>s.id===current.id && s.directory===current.directory && s.workspaceID===current.workspaceID))
         return {error:'Desktop approval denied or expired.'};
@@ -175,7 +176,7 @@ function phoneHost({window,dialog,userData,terminals,folder}, runtime=require('e
     const node=options.node || (app.isPackaged?path.join(process.resourcesPath,linux?'omux-node':'omux-node.exe'):
       path.resolve(__dirname,linux?'../node_modules/node-linux-x64/bin/node':'../node_modules/node-win-x64/bin/node.exe'));
     if(!fs.existsSync(node)) throw Error('Install the desktop Node helper first.');
-    const child=worker=fork(path.join(__dirname,'phone-transport.cjs'),[network?'127.0.0.1':ip],{
+    const child=worker=(options.fork ?? fork)(path.join(__dirname,'phone-transport.cjs'),[network?'127.0.0.1':ip],{
       execPath:node,execArgv:[],windowsHide:true,env:{SystemRoot:process.env.SystemRoot}
     });
     const ended=()=>{if(worker===child)stop('Mobile access stopped.');};

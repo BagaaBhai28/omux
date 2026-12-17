@@ -181,9 +181,9 @@ flowchart LR
     PR["Pull request, main push, or manual run"] --> CI["Build and test"]
     CI --> Mac["Build and test macOS app"]
     CI --> Win["Build and test Windows x64 installer"]
-    CI --> APK["Build standalone Android APK"]
-    CI --> iOS["Build the iPhone companion for Simulator"]
-    CI --> Pair["Check Omux and Omnix App pairing"]
+    CI --> APK["Build Android debug APK and run unit tests"]
+    CI --> iOS["Build iPhone app for Simulator"]
+    CI --> Pair["Check pairing with Omnix App"]
     Tag["Version tag v*"] --> Pack["Package notarized Mac ZIP and signed appcast"]
     Tag --> Installer["Build and test Windows x64 installer"]
     Pack --> Verify["Checksum desktop release files"]
@@ -195,7 +195,7 @@ flowchart LR
 
 | Workflow | Trigger | Output |
 | --- | --- | --- |
-| [Build and test](.github/workflows/build.yml) | Pull requests, pushes to `main`, or manual run | macOS app and Swift tests, Windows x64 installer and verification record, standalone Android debug APK, iPhone simulator build, and Omux–Omnix App pairing compatibility |
+| [Build and test](.github/workflows/build.yml) | Pull requests, pushes to `main`, or manual run | macOS app and Swift tests, Windows x64 installer and verification record, [iPhone simulator build](Mobile/README.md#simulator-build), Android debug APK and unit tests, and Omnix App pairing compatibility |
 | [Security regressions](.github/workflows/security-regressions.yml) | Pull requests, pushes to `main`, or manual run | Account-isolation SQL tests and offline push delivery tests |
 | [Dependency review](.github/workflows/dependency-review.yml) | Pull requests | Blocks new dependencies with moderate or higher known vulnerabilities |
 | [CodeQL](.github/workflows/codeql.yml) | Pull requests to `main`, pushes to `main`, weekly, or manual run | Swift, Java/Kotlin, and JavaScript/TypeScript code scanning |

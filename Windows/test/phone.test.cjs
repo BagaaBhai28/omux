@@ -170,7 +170,7 @@ test('paired phone opens only the current Codex question during trusted access',
   fs.writeFileSync(path.join(dir,'account.bin'), JSON.stringify({user:'fixture',access:'fixture',expires:Date.now()+3600000}));
   const {phoneHost}=require('../src/phone-host.cjs');
   const desktop=phoneHost({
-    userData:dir, folder:()=>dir, terminals:{running:id=>id==='pane',write:(_,text)=>writes.push(text)},
+    userData:dir, folder:()=>dir, terminals:{instance:id=>id==='pane'?id:null,running:id=>id==='pane',write:(_,text)=>writes.push(text)},
     window:{isFocused:()=>true,isDestroyed:()=>false,isMinimized:()=>false,isVisible:()=>true,flashFrame(){}},
     dialog:{showMessageBox:async(_,opts)=>({response:opts.message.startsWith('Does your phone') || opts.detail.includes('Action attachmentStart') ? 1 : 0}),
       showMessageBoxSync:()=>1}
