@@ -246,6 +246,170 @@ import Testing
         #expect(terminal.attentionID == nil)
     }
 
+    @Test func terminalStatusMatchesBetweenDesktopAndConnectedClient() async throws {
+        let fixture = try MacTerminalConnectionFixture()
+        let client = RemoteTerminalClient()
+        defer {
+            client.disconnect()
+            fixture.close()
+        }
+
+        let invitation = try await fixture.start()
+        _ = try await pair(client, to: invitation, on: fixture.host)
+        _ = try await fixture.snapshot(from: client, step: "Wait for disposable shell startup") {
+            $0.hasPrefix("OMUX_READY:")
+        }
+
+        // 1. Running state
+        let runningListed = try await fixture.listShell(using: client, step: "Read running shell from session list")
+        let runningSnapshot = try await client.screen(for: fixture.shell.id)
+        #expect(fixture.shell.isRunning)
+        #expect(fixture.shell.activity == nil)
+        #expect(runningListed.isRunning == true)
+        #expect(runningListed.activity == nil)
+        #expect(runningListed.attentionID == nil)
+        #expect(runningListed.requiresMacReview == nil)
+        #expect(runningSnapshot.session == runningListed)
+
+        // 2. Waiting for input (.blocked)
+        fixture.shell.reportActivity(.blocked, newEvent: true)
+        let blockedListed = try await waitFor("Wait for blocked state in session list") {
+            let listed = try await fixture.listShell(using: client, step: "Check blocked shell")
+            return listed.activity == .blocked ? listed : nil
+        }
+        let blockedSnapshot = try await client.screen(for: fixture.shell.id)
+        #expect(fixture.shell.activity == .blocked)
+        #expect(blockedListed.isRunning == true)
+        #expect(blockedListed.attentionID != nil)
+        #expect(blockedSnapshot.session == blockedListed)
+
+        // 3. Prompt answered from connected client
+        try await fixture.send("printf '\\nOMUX_ANSWERED\\n'", using: client, step: "Answer waiting prompt from client")
+        _ = try await fixture.snapshot(from: client, step: "Wait for prompt answer output") { $0.contains("OMUX_ANSWERED") }
+        let workingListed = try await waitFor("Wait for blocked state to clear") {
+            let listed = try await fixture.listShell(using: client, step: "Check cleared waiting state")
+            return listed.activity == .working ? listed : nil
+        }
+        let workingSnapshot = try await client.screen(for: fixture.shell.id)
+        #expect(fixture.shell.activity == .working)
+        #expect(workingListed.isRunning == true)
+        #expect(workingListed.attentionID == nil)
+        #expect(workingSnapshot.session == workingListed)
+
+        // 4. Exited state (clearing waiting/review state on exit)
+        fixture.shell.reportActivity(.blocked, newEvent: true)
+        try await fixture.send("exit 0", using: client, step: "Exit disposable shell")
+        let exitedListed = try await waitFor("Wait for exited state in session list") {
+            let listed = try await fixture.listShell(using: client, step: "Check exited shell")
+            return !listed.isRunning ? listed : nil
+        }
+        let exitedSnapshot = try await client.screen(for: fixture.shell.id)
+        #expect(!fixture.shell.isRunning)
+        #expect(fixture.shell.activity == nil)
+        #expect(exitedListed.isRunning == false)
+        #expect(exitedListed.activity == nil)
+        #expect(exitedListed.attentionID == nil)
+        #expect(exitedListed.codexAction == nil)
+        #expect(exitedListed.requiresMacReview == nil)
+        #expect(exitedSnapshot.session == exitedListed)
+    }
+    @Test func acceptedReplySurvivesTemporaryDetachment() throws {
+        let hub = SessionHub()
+        let terminalID = UUID()
+        let workspaceID = UUID()
+        let attentionID = UUID()
+        let requestID = UUID()
+        let blockedInfo = TerminalSessionInfo(
+            id: terminalID,
+            workspaceID: workspaceID,
+            title: "Shell",
+            directory: "/tmp",
+            columns: 80,
+            rows: 24,
+            isRunning: true,
+            activity: .blocked,
+            attentionID: attentionID
+        )
+
+        var writeCount = 0
+        hub.register(blockedInfo, screen: { [] }, write: { _ in writeCount += 1 })
+
+        try hub.reply(Data("y\r".utf8), to: terminalID, attention: attentionID, request: requestID)
+        #expect(writeCount == 1)
+        #expect(hub.acceptedReply(requestID, to: terminalID, attention: attentionID))
+
+        // Temporary detachment calls unregister()
+        hub.unregister(terminalID)
+        #expect(hub.acceptedReply(requestID, to: terminalID, attention: attentionID))
+
+        // Reopen/reattach the persistent terminal with the same prompt state.
+        hub.register(blockedInfo, screen: { [] }, attach: { _ in true }, write: { _ in writeCount += 1 })
+        #expect(hub.acceptedReply(requestID, to: terminalID, attention: attentionID))
+
+        // Retrying the already-accepted reply must be a no-op.
+        try hub.reply(Data("y\r".utf8), to: terminalID, attention: attentionID, request: requestID)
+        #expect(writeCount == 1)
+
+        let listed = try #require(hub.sessions.first(where: { $0.id == terminalID }))
+        let snapshot = try #require(hub.snapshot(for: terminalID))
+        #expect(listed.activity == .working)
+        #expect(listed.attentionID == nil)
+        #expect(listed.supportsAttachments == true)
+        #expect((listed.uploadLimitBytes ?? 0) > 0)
+        #expect(snapshot.session == listed)
+    }
+
+    @Test func newlineSendKeepsRequiresMacReviewUntilPermissionPromptResolves() async throws {
+        let fixture = try MacTerminalConnectionFixture()
+        let client = RemoteTerminalClient()
+        defer {
+            client.disconnect()
+            fixture.close()
+        }
+
+        let invitation = try await fixture.start()
+        _ = try await pair(client, to: invitation, on: fixture.host)
+
+        fixture.shell.reportAgentEvent(AgentHookEvent(
+            provider: .claude,
+            kind: .permission,
+            sessionID: "perm-session",
+            directory: nil
+        ))
+
+        let pendingBefore = try await waitFor("Wait for permission prompt state") {
+            let listed = try await fixture.listShell(using: client, step: "Check permission prompt")
+            return listed.requiresMacReview == true ? listed : nil
+        }
+        #expect(fixture.shell.activity == .blocked)
+        #expect(pendingBefore.activity == .blocked)
+        #expect(pendingBefore.attentionID != nil)
+        #expect(pendingBefore.requiresMacReview == true)
+
+        // Forwarding a newline through send(_:) must not clear a pending Mac review prompt
+        fixture.shell.send(Data("y\n".utf8))
+        let stillPending = try await fixture.listShell(using: client, step: "Check permission prompt after newline send")
+        #expect(fixture.shell.activity == .blocked)
+        #expect(stillPending.activity == .blocked)
+        #expect(stillPending.attentionID == pendingBefore.attentionID)
+        #expect(stillPending.requiresMacReview == true)
+
+        // Resolving the prompt clears requiresMacReview and returns to working
+        fixture.shell.reportAgentEvent(AgentHookEvent(
+            provider: .claude,
+            kind: .prompt,
+            sessionID: "perm-session",
+            directory: nil
+        ))
+        let resolved = try await waitFor("Wait for resolved permission prompt") {
+            let listed = try await fixture.listShell(using: client, step: "Check resolved permission prompt")
+            return listed.activity == .working ? listed : nil
+        }
+        #expect(fixture.shell.activity == .working)
+        #expect(resolved.attentionID == nil)
+        #expect(resolved.requiresMacReview == nil)
+    }
+
     enum ReplyInterruption: String, CaseIterable, Sendable {
         case beforeSend, afterAcceptance
     }
