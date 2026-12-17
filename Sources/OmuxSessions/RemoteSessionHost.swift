@@ -71,7 +71,14 @@ public final class RemoteSessionHost {
 
     private var reviewingWrite = false
 
+    public struct TrustRequest {
+        fileprivate let deviceID: UUID
+        fileprivate let id = UUID()
+        fileprivate let minutes: Int
+    }
+
     private var grants: [UUID: TrustedInput] = [:]
+    private var trustRequests: [UUID: Set<UUID>] = [:]
 
     private func currentGrant(_ id: UUID) -> TrustedInput? {
         guard let grant = grants[id], grant.active() else { return nil }
@@ -80,11 +87,37 @@ public final class RemoteSessionHost {
 
     public func trustedUntil(_ id: UUID) -> Date? { currentGrant(id)?.displayEnd }
 
-    public func endTrust(_ id: UUID) { grants[id] = nil }
+    public func endTrust(_ id: UUID) {
+        trustRequests[id] = nil
+        grants[id] = nil
+    }
 
-    public func trust(_ id: UUID, minutes: Int) {
-        guard let grant = TrustedInput(minutes: minutes), isAvailable, accountPermitsAccess?() == true,
-              devices.contains(where: { $0.id == id && !$0.access.readOnly }) else { return }
+    private func canStartTrust(for id: UUID) -> Bool {
+        isAvailable && accountPermitsAccess?() == true && currentGrant(id) == nil
+            && devices.contains(where: { $0.id == id && !$0.access.readOnly })
+    }
+
+    public func prepareTrust(_ id: UUID, minutes: Int) -> TrustRequest? {
+        guard canStartTrust(for: id) else { return nil }
+        let request = TrustRequest(deviceID: id, minutes: minutes)
+        trustRequests[id, default: []].insert(request.id)
+        return request
+    }
+
+    public func isPendingTrust(_ request: TrustRequest) -> Bool {
+        trustRequests[request.deviceID]?.contains(request.id) == true
+    }
+
+    public func cancelTrust(_ request: TrustRequest) {
+        trustRequests[request.deviceID]?.remove(request.id)
+        if trustRequests[request.deviceID]?.isEmpty == true { trustRequests[request.deviceID] = nil }
+    }
+
+    public func confirmTrust(_ request: TrustRequest) {
+        let id = request.deviceID
+        guard isPendingTrust(request), canStartTrust(for: id),
+              let grant = TrustedInput(minutes: request.minutes) else { return }
+        trustRequests[id] = nil
         grants[id] = grant
         Task { [weak self] in
             try? await Task.sleep(until: grant.deadline, clock: .continuous)
@@ -163,6 +196,7 @@ public final class RemoteSessionHost {
         guard isSuspended != suspended else { return }
         isSuspended = suspended
         guard suspended else { return }
+        trustRequests.removeAll()
         grants.removeAll()
         cancelInvitation()
         for id in Array(provisionalDevices.keys) { revoke(id) }
@@ -179,6 +213,7 @@ public final class RemoteSessionHost {
     public func stop() {
         reviews.removeAll()
         enabled = false
+        trustRequests.removeAll()
         grants.removeAll()
         cancelInvitation()
         for id in Array(routes.keys) { revoke(id) }
