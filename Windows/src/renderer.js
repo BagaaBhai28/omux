@@ -590,8 +590,11 @@
   function paneStatus(pane, state, message) {
     pane.element.dataset.state = state;
     updateStatuses();
-    pane.status.textContent = message;
-    pane.status.title = message;
+    const detail = pane.historyTruncated
+      ? ['Older scrollback was truncated.', message].filter(Boolean).join(' ')
+      : message;
+    pane.status.textContent = detail;
+    pane.status.title = detail;
     pane.status.classList.toggle('error', state === 'error');
     pane.retry.hidden = state !== 'error' && state !== 'exited';
     pane.usePowerShell.hidden = state !== 'error' || !pane.model.profile.startsWith('wsl:');
@@ -609,6 +612,7 @@
     const startup = { output: [], exitCode: null };
     pane.starting = startup;
     sessions.set(id, pane);
+    pane.historyTruncated = false;
     const isCurrent = () => sessions.get(id) === pane && pane.starting === startup;
     paneStatus(pane, 'starting', resumeOnly ? 'Reconnecting…' : 'Starting…');
     pane.terminal.options.disableStdin = true;
@@ -633,6 +637,7 @@
       pane.starting = null;
       pane.title.textContent = shell.name;
       pane.title.title = shell.name;
+      pane.historyTruncated = shell.historyTruncated === true;
       if (startup.exitCode !== null) return terminalExited(pane, id, startup.exitCode);
       paneStatus(pane, 'running', shell.notice);
       fitPane(pane);

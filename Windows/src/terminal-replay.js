@@ -6,10 +6,12 @@ const terminalReplay = (() => {
 
   function terminalHistory(cols, rows) {
     let history = '';
+    let historyTruncated = false;
     const sizes = [{ offset: 0, cols, rows }];
 
     function trim(offset) {
       if (offset <= 0) return;
+      historyTruncated = true;
       if (/[\uDC00-\uDFFF]/.test(history[offset])) offset++;
       history = Buffer.from(history.slice(offset), 'utf16le').toString('utf16le');
       while (sizes.length > 1 && sizes[1].offset <= offset) sizes.shift();
@@ -34,7 +36,7 @@ const terminalReplay = (() => {
         if (sizes.length > SIZE_LIMIT) trim(sizes[1].offset);
       },
       snapshot() {
-        return { history, historySizes: sizes.map(size => ({ ...size })) };
+        return { history, historyTruncated, historySizes: sizes.map(size => ({ ...size })) };
       }
     };
   }
