@@ -567,6 +567,32 @@ test('workspace names and order survive a layout save', t => {
   assert.deepEqual(loadWorkspace(file).workspace.tabs.map(tab => tab.name), ['Design', 'Build']);
 });
 
+test('a persistent workspace opens when the shell helper cannot start', async t => {
+  const dir = temporary(t);
+  const file = path.join(dir, 'workspace-v1.json');
+  const workspace = freshWorkspace(dir);
+  saveWorkspace(file, workspace);
+  fs.mkdirSync(path.join(dir, 'terminal-host-v1.key'));
+  const handlers = new Map();
+  const window = new EventEmitter();
+  const frame = { url: APP_URL };
+  const owner = Object.assign(new EventEmitter(), { mainFrame: frame, isDestroyed: () => false });
+  window.webContents = owner;
+  const stop = attachWorkspace({
+    ipcMain: { handle: (name, handler) => handlers.set(name, handler), removeHandler: name => handlers.delete(name) },
+    dialog: { showOpenDialog: async () => ({ canceled: true }) },
+    window, userData: dir,
+    sessionRuntime: { node: process.execPath, safeStorage: { isEncryptionAvailable: () => true } }
+  });
+  t.after(() => stop());
+  const event = { sender: owner, senderFrame: frame };
+  assert.deepEqual(await handlers.get('workspace:read')(event), workspace);
+  assert.equal(await handlers.get('workspace:choose')(event), null);
+  const pane = workspace.tabs[0].tree;
+  await assert.rejects(handlers.get('terminal:start')(event, { ...pane, cols: 80, rows: 24 }), /Unsafe session key permissions/);
+  assert.deepEqual(loadWorkspace(file).workspace, workspace);
+});
+
 test('only explicit workspace pins survive layout validation', () => {
   const layout = freshWorkspace();
   layout.tabs[0].pinned = true;

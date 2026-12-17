@@ -92,7 +92,9 @@ function attachWorkspace({ ipcMain, dialog, window, userData, preview, phoneHost
     'workspace:read': () => {
       const data = recovery ? {...workspace,recovery} : workspace;
       if (!sessionRuntime) return data;
-      return terminals.list().then(resume=>({...data,resume}));
+      // Keep the saved workspace usable if the helper fails. A pane can retry
+      // through terminal:start, which shows the failure in its existing status.
+      return terminals.list().then(resume => ({ ...data, resume }), () => data);
     },
     'workspace:save': data => {
       if (data?.folder !== workspace.folder) return;

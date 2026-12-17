@@ -54,7 +54,7 @@ Strict Mode restores the window when phone input or a transfer needs approval. *
 
 Choose **Quit and keep sessions** in an installed build. The desktop and phone access stop. A separate local Omux helper owns the terminals until their processes exit. Reopen Omux under the same OS account and profile to reconnect to the original shells and coding agents, including inactive workspaces. The helper holds up to 262,144 characters of recent output per pane in memory. Older output and full-screen application displays may need a redraw.
 
-Choose **End sessions and quit** to end the shells, or close an individual pane to stop its shell. End work before upgrading or restarting the operating system. Sessions do not survive a reboot or termination of the helper. Development runs without the bundled runtime use the earlier tray option.
+Choose **End sessions and quit** to end the shells, or close an individual pane to stop its shell. On Windows, the helper exits when the desktop is closed and the final retained shell ends. If a pane reports a helper error, the workspace stays available and **Restart Shell** tries the connection again. End work before upgrading or restarting the operating system. Sessions do not survive a reboot or termination of the helper. Development runs without the bundled runtime use the earlier tray option.
 
 Run the process-level test on Windows or Linux with `node --test test/persistence.test.cjs` from this directory after installing dependencies. It uses a disposable workspace and an interactive Node job.
 
