@@ -70,7 +70,8 @@ enum WorkspacePorts {
             guard field.hasPrefix("n"), let separator = field.lastIndex(of: ":") else { return nil }
             let host = field[field.index(after: field.startIndex)..<separator]
             guard ["*", "0.0.0.0", "127.0.0.1", "[::1]", "[::]"].contains(host) else { return nil }
-            return UInt16(field[field.index(after: separator)...])
+            guard let port = UInt16(field[field.index(after: separator)...]), port > 0 else { return nil }
+            return port
         }
         return Set(ports).sorted()
     }
