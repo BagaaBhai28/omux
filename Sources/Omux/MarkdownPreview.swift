@@ -17,12 +17,16 @@ struct MarkdownPreview: View {
         }
         .textSelection(.enabled)
         .environment(\.openURL, OpenURLAction { url in
-            ["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "") ? .systemAction : .discarded
+            Self.shouldOpenLinkInSystem(url) ? .systemAction : .discarded
         })
         .task(id: text) {
             let update = await Self.parse(text)
             if !Task.isCancelled { blocks = update }
         }
+    }
+
+    nonisolated static func shouldOpenLinkInSystem(_ url: URL) -> Bool {
+        ["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "")
     }
 
     struct Block: Sendable {
