@@ -15,6 +15,26 @@ import Testing
     #expect(ProjectAction.load(in: folder).isEmpty)
 }
 
+@MainActor @Test func projectCommandsEnforceUTF8ByteLimit() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: folder) }
+
+    let atLimit = String(repeating: "\u{00E9}", count: 1_024)
+    let overLimit = atLimit + "x"
+    #expect(atLimit.utf8.count == 2_048)
+    #expect(overLimit.utf8.count == 2_049)
+
+    let data = try JSONSerialization.data(withJSONObject: ["commands": [
+        ["name": "Over limit", "command": overLimit],
+        ["name": "At limit", "command": atLimit]
+    ]])
+    try #require(data.count < 65_536)
+    try data.write(to: folder.appendingPathComponent("omux.json"))
+
+    #expect(ProjectAction.load(in: folder) == [ProjectAction(name: "At limit", command: atLimit)])
+}
+
 @MainActor @Test func agentDraftAndIssueBoundaries() throws {
     #expect(AgentDraft.singleLine("a\r\nb\u{1b}\u{202e}c") == "a  b  c")
     for (target,valid) in [("https://github.com/a/b/issues/1",true),("https://linear.app/team/issue/1",false),
