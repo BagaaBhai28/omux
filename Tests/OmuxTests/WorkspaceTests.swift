@@ -240,7 +240,19 @@ func waitForScreen(_ hub: SessionHub, _ id: UUID, containing marker: String) asy
 }
 
 @Test func portFieldsOnlyIncludeReachableLoopbackListeners() {
-    #expect(WorkspacePorts.parse("p42\nn*:3000\nn127.0.0.1:9000\nn[::1]:3000\nn10.1.1.1:8000\nn[::]:bad\n") == [3000, 9000])
+    #expect(WorkspacePorts.parse("n127.0.0.1:0\nn*:8080\nn[::1]:8080\nn*:65536") == [8080])
+
+    let fields = """
+    p42
+    n*:65535
+    n*:3000
+    n127.0.0.1:9000
+    n[::1]:3000
+    n10.1.1.1:8000
+    n[::]:bad
+    n[::]:1
+    """
+    #expect(WorkspacePorts.parse(fields) == [1, 3000, 9000, 65535])
 }
 
 @Test func bookmarkImportKeepsWebLinksAndSkipsDuplicatesAndScripts() throws {
