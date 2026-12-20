@@ -34,6 +34,22 @@ import Testing
     #expect(bookmarks.map(\.url.absoluteString) == accepted)
 }
 
+@Test func bookmarkImportUsesHostWhenLinkTextIsBlank() throws {
+    let start = "https://docs.example.invalid/start"
+    let guide = "https://docs.example.invalid/guide"
+    let html = """
+        <html><body>
+        <a href="\(start)">   </a>
+        <a href="\(guide)">  Guide  </a>
+        </body></html>
+        """
+
+    let bookmarks = try BrowserBookmark.parseHTML(Data(html.utf8))
+
+    #expect(bookmarks.map(\.title) == ["docs.example.invalid", "Guide"])
+    #expect(bookmarks.map(\.url.absoluteString) == [start, guide])
+}
+
 @MainActor
 @Test func bookmarkRemovalUsesTheFilteredBookmarkURLAndPersistsTheRemainingOrder() throws {
     let suite = "OmuxBookmarkRemoval-\(UUID())"
