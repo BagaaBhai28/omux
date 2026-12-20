@@ -77,15 +77,23 @@ enum WorkspacePorts {
     }
 
     private nonisolated static func descendants(of roots: [pid_t]) -> [pid_t] {
-        var pending = roots
-        var visited: Set<pid_t> = []
         var children = [pid_t](repeating: 0, count: 256)
-        while let pid = pending.popLast(), visited.count < 512 {
-            guard pid > 0, visited.insert(pid).inserted else { continue }
+        return descendants(of: roots) { pid in
             let count = children.withUnsafeMutableBytes {
                 proc_listchildpids(pid, $0.baseAddress, Int32($0.count))
             }
-            pending.append(contentsOf: children.prefix(max(0, Int(count))))
+            return children.prefix(max(0, Int(count)))
+        }
+    }
+
+    nonisolated static func descendants<Children: Sequence>(
+        of roots: [pid_t], childrenOf: (pid_t) -> Children
+    ) -> [pid_t] where Children.Element == pid_t {
+        var pending = roots
+        var visited: Set<pid_t> = []
+        while let pid = pending.popLast(), visited.count < 512 {
+            guard pid > 0, visited.insert(pid).inserted else { continue }
+            pending.append(contentsOf: childrenOf(pid))
         }
         return visited.sorted()
     }
