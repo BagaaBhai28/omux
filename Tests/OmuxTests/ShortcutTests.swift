@@ -1,3 +1,4 @@
+import SwiftUI
 import Testing
 @testable import Omux
 
@@ -27,4 +28,12 @@ import Testing
     #expect(shortcuts.label(for: .editWorkspaceDetails) == "⌃⌘R")
     #expect(shortcuts.shortcut(for: .browserReloadFromOrigin) == nil)
     #expect(shortcuts.title("Reload from Origin", for: .browserReloadFromOrigin) == "Reload from Origin (⌃B R)")
+}
+
+@MainActor
+@Test func shortcutParserRejectsRepeatedModifiers() {
+    #expect(WorkspaceShortcuts.parse("cmd+cmd+k") == nil)
+    #expect(WorkspaceShortcuts.parse("Cmd+CMD+k") == nil)
+    #expect(WorkspaceShortcuts.parse("cmd+k") == KeyboardShortcut("k", modifiers: .command))
+    #expect(WorkspaceShortcuts.parse("cmd+shift+k") == KeyboardShortcut("k", modifiers: [.command, .shift]))
 }
