@@ -25,6 +25,10 @@ nonisolated enum SSHRemoteFiles {
     @concurrent
     static func read(_ path: String, on endpoint: SSHWorkspaceEndpoint) async throws -> String {
         let bytes = try withChannel(endpoint) { try $0.read(path) }
+        return try decodeText(bytes)
+    }
+
+    static func decodeText(_ bytes: Data) throws -> String {
         guard !bytes.contains(0), let text = String(data: bytes, encoding: .utf8) else {
             throw SSHWorkspaceError.unsupportedFile
         }
