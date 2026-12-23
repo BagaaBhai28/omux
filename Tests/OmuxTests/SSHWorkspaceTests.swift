@@ -4,6 +4,20 @@ import Network
 import Testing
 @testable import Omux
 
+@Test func sshRemoteTextDecodingRejectsEmbeddedNUL() throws {
+    let clean = Data("leftright".utf8)
+    var withNUL = clean
+    withNUL.insert(0, at: 4)
+    #expect(String(data: withNUL, encoding: .utf8) == "left\0right")
+
+    do {
+        _ = try SSHRemoteFiles.decodeText(withNUL)
+        Issue.record("Remote text containing a NUL should be rejected.")
+    } catch SSHWorkspaceError.unsupportedFile {}
+
+    #expect(try SSHRemoteFiles.decodeText(clean) == "leftright")
+}
+
 @MainActor
 @Test func sshWorkspaceListsEditsAndForwardsThroughItsAuthenticatedConnection() async throws {
     let root = FileManager.default.temporaryDirectory.appending(path: "omux-ssh-test-\(UUID().uuidString)")
